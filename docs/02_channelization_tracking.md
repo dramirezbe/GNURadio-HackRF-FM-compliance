@@ -56,7 +56,7 @@ y[n] = v[n] · exp(-j · θ[n]), where Δθ = 2π · c[k] / F_channel
 
 Window `k` uses the previously computed correction. The tracker updates only with finite IQ, mean digital power at least `1e-4`, and a residual estimate within ±2,500 Hz. It keeps phase continuous across corrections. The estimate blends receiver error, transmitter error, modulation, and interference. It is not a calibrated carrier-frequency measurement. Batch preparation accepts `--no-track` to keep the diagnostic without applying correction.
 
-A wide signal or overlapping neighbor can bias deviation estimates. A [Polyphase Channelizer](../../channelization-skills-gnu/docs/gnuradio-experiment-evidence.md) is a candidate if many channels need to run simultaneously, but its port order and channel responses need verification. [GNU Radio Frequency Xlating FIR Filter](https://wiki.gnuradio.org/index.php?title=Frequency_Xlating_FIR_Filter)
+A wide signal or overlapping neighbor can bias deviation estimates. A Polyphase Channelizer is a candidate if many channels need to run simultaneously, but its port order and channel responses need verification. [GNU Radio Frequency Xlating FIR Filter](https://wiki.gnuradio.org/index.php?title=Frequency_Xlating_FIR_Filter)
 
 ## Open in GNU Radio Companion
 

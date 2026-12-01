@@ -37,7 +37,7 @@ Solid arrows show the main continuous flow. The dashed arrow shows the IQ side p
 
 ## Run the complete pipeline
 
-From `pipeline-fm/`, run the command for your input.
+From the repository root, run the command for your input.
 
 ```bash
 /usr/bin/python3 fm_pipeline.py --synth
@@ -47,13 +47,13 @@ From `pipeline-fm/`, run the command for your input.
 
 Add `--edit` to open the selected profile in GNU Radio Companion. To open the complete diagram directly, use `gnuradio-companion grc/fm_pipeline_full.grc`. **F6** uses the synthetic profile if none was prepared.
 
-[Standalone Python](fm_pipeline.py) · [Complete GRC](grc/fm_pipeline_full.grc) · [15 compiled flowgraphs](dist/compiled-python.zip) · [Three-mode guide](docs/final_pipeline.md)
+[Standalone Python](fm_pipeline.py) · [Complete GRC](grc/fm_pipeline_full.grc) · [Three-mode guide](docs/final_pipeline.md)
 
 The Qt panel shows a before/after wideband spectrum, the selected channel spectrum, the MPX spectrum and mono waveform, and peak deviation over time. For individual continuous stages, use `./tools/live.py --source dataset --stage 1 --edit` and change the stage number as needed. For a local SigMF pair use `--meta /path/to/capture.sigmf-meta`. The database mode never falls back to synthetic data. [Continuous-mode guide](docs/continuous_operation.md) · [DC and I/Q compensation](docs/iq_preprocessing.md)
 
 ## Reproduce a batch run
 
-The batch graphs save intermediate files so you can inspect each stage independently. Run the following commands from `pipeline-fm/`.
+The batch graphs save intermediate files so you can inspect each stage independently. Run the following commands from the repository root.
 
 ```bash
 /usr/bin/python3 tools/run_pipeline.py --work runs/demo prepare synthetic
@@ -72,4 +72,3 @@ Open a batch graph with `./tools/open_grc.py grc/<graph>.grc`. The launcher send
 
 - Tested with GNU Radio Companion and runtime **3.10.12.0** on Linux x86-64. The batch tools need `grcc` and NumPy. The standalone continuous script additionally needs PyQt5 and a graphical session. Only hardware mode needs Soapy HackRF. [Verification results and reproduction commands](docs/verification.md)
 - Run `/usr/bin/python3 tools/build_grc.py` for the batch graphs, `/usr/bin/python3 tools/build_live_grc.py` for the independent continuous graphs, or `/usr/bin/python3 tools/build_full.py --all` for the unified GRC, standalone Python, and ZIP. The graph builders require PyYAML. Make lasting graph edits in the builders before regenerating.
-- The older research notes remain available as design references. They describe alternatives and requirements beyond the implemented laboratory pipeline. [General demodulation notes](../per_channel_demodulation_gnuradio.md) · [HackRF design notes](../per_channel_demodulation_hackrf_one_v2.md) · [Rule design notes](../rule_evaluation_alerting_issues.md) · [Earlier FM0 investigations](../channelization-skills-gnu/README.md)

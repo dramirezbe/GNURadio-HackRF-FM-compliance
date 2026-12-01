@@ -57,7 +57,7 @@ RULE = dict(id="lab.dev.peak.v1", high_hz=62_000, low_hz=55_000, enter=3, clear=
 DEFAULT = dict(
     source="synthetic", sample_rate=2_000_000, center_hz=98_000_000,
     station_hz=98_500_000, adjacent_hz=98_700_000, seconds=1.0,
-    track=True, lna_db=16, vga_db=16, analog_bandwidth_hz=5_000_000,
+    track=True, lna_db=32, vga_db=30, analog_bandwidth_hz=5_000_000,
     usable_half_hz=900_000,
     remove_dc=True, iq_image_real=0.0, iq_image_imag=0.0, demo_iq_image=False,
 )
