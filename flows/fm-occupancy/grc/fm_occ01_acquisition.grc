@@ -1,0 +1,202 @@
+options:
+  parameters:
+    author: ''
+    catch_exceptions: 'True'
+    category: '[fm-occupancy]'
+    cmake_opt: ''
+    comment: ''
+    copyright: ''
+    description: 'FM occupancy stage 01: acquisition (uncalibrated, dBFS, screening only)'
+    gen_cmake: 'On'
+    gen_linking: dynamic
+    generate_options: no_gui
+    hier_block_src_path: '.:'
+    id: fm_occ01_acquisition
+    max_nouts: '0'
+    output_language: python
+    qt_qss_theme: ''
+    realtime_scheduling: ''
+    run_options: run
+    sample_rate: '32000'
+    thread_safe_setters: ''
+    title: FM occupancy 01 · acquisition
+  states:
+    coordinate:
+    - 8
+    - 8
+    rotation: 0
+    state: enabled
+blocks:
+- name: note
+  id: note
+  parameters:
+    note: 'Stage 01 acquisition (fm_occ01_acquisition). Source selected by the command line (--real HackRF, --database SigMF replay, --synth synthetic with truth in truth.json). Chain: selected source -> Head -> Remove DC Spike (bypass with --no-dc) -> File Sink iq.c64 (cf32_le). The meter block measures raw and conditioned streams and writes acquisition.json. All power is dBFS, uncalibrated, screening only.'
+    comment: ''
+  states:
+    coordinate:
+    - 10
+    - 10
+    rotation: 0
+    state: enabled
+- name: cli
+  id: epy_module
+  parameters:
+    alias: ''
+    comment: ''
+    source_code: "\"\"\"Stage 01 command line and run profile. Used by the Python Snippet before the flowgraph is built.\n\n--real / --synth / --database select the source. The profile is written to <work>/run.json;\nan existing run.json with a different configuration is refused. For the synthetic source the\nknown channels (SYNTH_CHANNELS) are the truth, written to <work>/truth.json.\n\"\"\"\nimport argparse\nimport hashlib\nimport json\nimport math\nimport os\nimport shutil\nimport subprocess\nimport tempfile\nimport uuid\nfrom datetime import datetime, timezone\nfrom pathlib import Path\n\nimport numpy as np\n\n_HERE = Path(globals().get(\"__file__\") or Path.cwd()).resolve()  # GRC design time has no __file__\nFLOW_ROOT = Path(os.environ.get(\"FM_OCC_ROOT\") or (_HERE.parents[1] if len(_HERE.parents) > 1 else _HERE))\nINPUTS = FLOW_ROOT / \"runs\" / \"inputs\"\nREPO = \"https://github.com/dramirezbe/DataBase-IQ-FM-88MHz-108MHz\"\nRAW = \"https://raw.githubusercontent.com/dramirezbe/DataBase-IQ-FM-88MHz-108MHz/main\"\nMODES = {\"real\": \"hackrf\", \"synth\": \"synthetic\", \"database\": \"replay\"}\nRATES = (8_000_000, 20_000_000)\nDEFAULTS = dict(\n    schema_version=1, source=\"synthetic\", sample_rate=20_000_000, center_hz=98_000_000,\n    bandwidth_hz=15_000_000, lna_db=None, vga_db=None, remove_dc=True,\n    fft_size=8192, window_s=0.1, span_half_hz=8_000_000, dc_mask_hz=30_000,\n    t_on=10, t_off=7, n_on=3, n_off=5, rolling_s=60, clip_limit=1e-5,\n)\nCOMPARE = (\"source\", \"sample_rate\", \"center_hz\", \"bandwidth_hz\", \"lna_db\", \"vga_db\",\n           \"remove_dc\", \"expected_samples\")\nREPLAY_COMPARE = (\"original_sigmf_meta\",)\n\n# Synthetic truth. Centres lie on the raster 87.9 + 0.2 k MHz; the tuned centre is 98.0 MHz,\n# so no channel is centred on the DC spike. Tones sit 10 kHz above a channel centre.\nSYNTH_DC = (0.037, 0.006)            # DC offset added before quantisation\nSYNTH_FLOOR_DBFS = -67.0             # white noise power in one 200 kHz channel\nTONE_OFFSET_HZ = 10_000\nNOISE_BAND_HZ = 150_000              # band-limited noise: 150 kHz wide, centred on the channel\nSYNTH_CHANNELS = [\n    dict(name=\"T1\", kind=\"tone\", channel_hz=92_300_000, level_dbfs=-25.0, period_s=1.0, on_start_s=0.5),\n    dict(name=\"T2\", kind=\"tone\", channel_hz=94_700_000, level_dbfs=-28.0, period_s=2.0, on_start_s=0.25),\n    dict(name=\"T3\", kind=\"tone\", channel_hz=96_300_000, level_dbfs=-32.0, period_s=1.0, on_start_s=0.0),\n    dict(name=\"T4\", kind=\"tone\", channel_hz=100_500_000, level_dbfs=-36.0, period_s=2.0, on_start_s=1.0),\n    dict(name=\"T5\", kind=\"tone\", channel_hz=103_700_000, level_dbfs=-40.0, period_s=1.0, on_start_s=0.75),\n    dict(name=\"T6\", kind=\"tone\", channel_hz=104_900_000, level_dbfs=-44.0, period_s=2.0, on_start_s=0.5),\n    dict(name=\"N1\", kind=\"noise\", channel_hz=98_100_000, level_dbfs=-35.0),   # next to the centre\n    dict(name=\"N2\", kind=\"noise\", channel_hz=101_300_000, level_dbfs=-38.0),\n]\n\n\n# Gain ladder for --autogain (HackRF only): every (LNA, VGA) pair, AMP off, GAIN_SECONDS per rung.\nLADDER_LNA = (0, 8, 16, 24, 32, 40)\nLADDER_VGA = tuple(range(16, 31, 2))\nGAIN_SECONDS = 0.5\nGAIN_SETTLE_S = 0.02\n\n\ndef ladder_points():\n    \"\"\"One rung per distinct total gain (2 dB steps, 16..70 dB): for each total the pair with the\n    highest LNA, since LNA sets the noise performance. 28 rungs instead of the 48 of the full grid.\"\"\"\n    best = {}\n    for lna in LADDER_LNA:\n        for vga in LADDER_VGA:\n            total = lna + vga\n            if total not in best or lna > best[total][0]:\n                best[total] = (lna, vga)\n    return [best[total] for total in sorted(best)]\n\n\ndef choose_gain(ladder, clip_limit):\n    \"\"\"Entry (lna_db, vga_db, near_full_scale_ratio) with the highest total gain\n    whose ratio is at most clip_limit. Ties on the total go to the higher LNA (better noise\n    performance), then to the lower ratio. None if no entry passes.\"\"\"\n    best = None\n    for entry in ladder:\n        lna, vga, ratio = entry\n        if not math.isfinite(ratio) or ratio > clip_limit:\n            continue\n        key = (lna + vga, lna, -ratio)\n        if best is None or key > (best[0] + best[1], best[0], -best[2]):\n            best = entry\n    return best\n\n\ndef near_full_scale_ratio(x, threshold=0.99):\n    \"\"\"Fraction of samples with |I| or |Q| >= threshold.\"\"\"\n    a = np.asarray(x, dtype=complex)\n    if a.size == 0:\n        raise ValueError(\"empty input\")\n    hit = (np.abs(a.real) >= threshold) | (np.abs(a.imag) >= threshold)\n    return float(np.mean(hit))\n\n\n\n\ndef select_gain(capture, clip_limit, sample_rate, points=None, seconds=GAIN_SECONDS):\n    \"\"\"Run the ladder: capture(lna_db, vga_db, n) returns n complex samples at those fixed gains.\n\n    The capture function is the only hardware part; tests pass a fake one. Returns\n    (chosen entry or None, ladder) where ladder is a list of (lna_db, vga_db, near_full_scale_ratio).\n    \"\"\"\n    n = round(sample_rate * seconds)\n    ladder = []\n    for lna, vga in (points or ladder_points()):\n        x = capture(lna, vga, n)\n        ladder.append((lna, vga, near_full_scale_ratio(x)))\n    return choose_gain(ladder, clip_limit), ladder\n\n\ndef hackrf_capture(lna_db, vga_db, n, cfg):\n    \"\"\"One rung on the HackRF One: n samples at fixed gains, AMP off. Built, never executed by the tests.\"\"\"\n    from gnuradio import blocks, gr, soapy\n    from fm_occ01_acquisition_acq import check_hackrf\n    check_hackrf()\n    radio = soapy.source(\"driver=hackrf\", \"fc32\", 1, \"\", \"\", [\"\"], [\"\"])\n    radio.set_sample_rate(0, int(cfg[\"sample_rate\"]))\n    radio.set_bandwidth(0, int(cfg[\"bandwidth_hz\"]))\n    radio.set_frequency(0, int(cfg[\"center_hz\"]))\n    radio.set_gain(0, \"AMP\", False)\n    radio.set_gain(0, \"LNA\", lna_db)\n    radio.set_gain(0, \"VGA\", vga_db)\n    settle = round(GAIN_SETTLE_S * int(cfg[\"sample_rate\"]))  # drop the transient after a gain change\n    tb = gr.top_block(\"gain ladder\")\n    skip = blocks.skiphead(gr.sizeof_gr_complex, settle)\n    head = blocks.head(gr.sizeof_gr_complex, n)\n    sink = blocks.vector_sink_c()\n    tb.connect(radio, skip, head, sink)\n    tb.run()\n    return np.asarray(sink.data(), dtype=np.complex64)\n\n\ndef fail(message):\n    raise SystemExit(f\"error: {message}\")\n\n\ndef digest(path, algo=\"sha256\"):\n    with open(path, \"rb\") as f:\n        return hashlib.file_digest(f, algo).hexdigest()\n\n\ndef gate_phase(on_start_s, period_s):\n    \"\"\"Phase for analog.sig_source_f SQR_WAVE (levels 0/1) so that the gate turns on at on_start_s.\"\"\"\n    return (-2 * math.pi * ((on_start_s + period_s / 2) % period_s) / period_s) % (2 * math.pi)\n\n\ndef sigmf_check(meta, data):\n    m = json.loads(Path(meta).read_text())\n    g, caps = m[\"global\"], m[\"captures\"]\n    if (g.get(\"core:datatype\") not in {\"ci8\", \"ci8_le\", \"ci8_be\"} or g.get(\"core:num_channels\", 1) != 1\n            or len(caps) != 1 or caps[0].get(\"core:sample_start\", 0) != 0 or g.get(\"core:offset\", 0)\n            or g.get(\"core:trailing_bytes\", 0) or caps[0].get(\"core:header_bytes\", 0)):\n        fail(\"expected headerless single-channel ci8 IQ with one capture starting at sample zero\")\n    nbytes = Path(data).stat().st_size\n    if nbytes == 0 or nbytes % 2:\n        fail(\"the IQ file is empty or ends with an incomplete I/Q pair\")\n    if g.get(\"hackrf:trace_length_bytes\", nbytes) != nbytes:\n        fail(\"the file length does not match the HackRF metadata\")\n    if g.get(\"core:sha512\") and g[\"core:sha512\"].lower() != digest(data, \"sha512\"):\n        fail(\"the SigMF SHA-512 does not match\")\n    return int(g[\"core:sample_rate\"]), int(caps[0][\"core:frequency\"]), nbytes // 2\n\n\ndef repository_pair(capture):\n    \"\"\"Cached recording; only files missing from the cache are downloaded, then verified.\"\"\"\n    stem = f\"{capture:02d}_98MHz_20Ms_L16dB_G16dB_NoAmp\"\n    INPUTS.mkdir(parents=True, exist_ok=True)\n    meta, data = INPUTS / f\"{stem}.sigmf-meta\", INPUTS / f\"{stem}.sigmf-data\"\n    if meta.is_file() and data.is_file():\n        return meta\n    try:\n        with tempfile.TemporaryDirectory(prefix=\".download-\", dir=INPUTS) as scratch:\n            staged = {}\n            for target in (meta, data):\n                if not target.is_file():\n                    dest = Path(scratch) / target.name\n                    subprocess.run([\"curl\", \"-fL\", \"-sS\", \"--connect-timeout\", \"8\", \"--max-time\", \"150\",\n                                    \"-o\", str(dest), f\"{RAW}/{target.name}\"], check=True)\n                    staged[target] = dest\n            sigmf_check(staged.get(meta, meta), staged.get(data, data))\n            for target, dest in staged.items():\n                dest.replace(target)\n    except (OSError, subprocess.CalledProcessError) as exc:\n        fail(f\"could not obtain the SigMF pair; download {stem}.sigmf-meta and .sigmf-data from \"\n             f\"{REPO} and pass the metadata with --meta ({exc})\")\n    return meta\n\n\ndef parse(argv):\n    p = argparse.ArgumentParser(prog=\"fm_occ01_acquisition\", description=\"FM occupancy stage 01: acquisition\")\n    mode = p.add_mutually_exclusive_group(required=True)\n    mode.add_argument(\"--real\", dest=\"mode\", action=\"store_const\", const=\"real\",\n                      help=\"HackRF One, receive only (never run by the tests)\")\n    mode.add_argument(\"--synth\", dest=\"mode\", action=\"store_const\", const=\"synth\",\n                      help=\"synthetic source with known truth\")\n    mode.add_argument(\"--database\", dest=\"mode\", action=\"store_const\", const=\"database\",\n                      help=\"SigMF replay of a database recording (--capture or --meta)\")\n    p.add_argument(\"--meta\", type=Path, help=\"SigMF .sigmf-meta (its .sigmf-data beside it) for --database\")\n    p.add_argument(\"--capture\", type=int, default=1, choices=range(1, 31), metavar=\"01..30\",\n                   help=\"database capture number (default 01)\")\n    p.add_argument(\"--work\", type=Path, help=\"run directory (default flows/fm-occupancy/runs/acq-<source>)\")\n    p.add_argument(\"--center\", type=int, help=\"tuned centre in Hz (default 98000000; not with --database)\")\n    p.add_argument(\"--lna\", type=int, help=\"HackRF LNA gain in dB (--real only)\")\n    p.add_argument(\"--vga\", type=int, help=\"HackRF VGA gain in dB (--real only)\")\n    p.add_argument(\"--no-dc\", action=\"store_true\", help=\"bypass DC removal\")\n    p.add_argument(\"--seconds\", type=float, help=\"duration for --real and --synth (default 2.0)\")\n    p.add_argument(\"--autogain\", action=\"store_true\",\n                   help=\"HackRF only: choose LNA/VGA by a short ladder before the capture\")\n    a = p.parse_args(argv)\n    if a.meta is not None and a.mode != \"database\":\n        p.error(\"--meta only applies to --database\")\n    if a.mode == \"database\" and a.center is not None:\n        p.error(\"--center is read from the SigMF metadata with --database\")\n    if a.mode != \"real\" and (a.lna is not None or a.vga is not None):\n        p.error(\"--lna and --vga only apply to --real\")\n    if a.autogain and a.mode != \"real\":\n        p.error(\"--autogain only applies to --real\")\n    if a.autogain and (a.lna is not None or a.vga is not None):\n        p.error(\"--autogain chooses --lna and --vga; do not pass them\")\n    if a.mode == \"database\" and a.seconds is not None:\n        p.error(\"--seconds does not apply to --database (replay runs to the end of the file)\")\n    return a\n\n\ndef validate(cfg, pending=False):\n    if cfg.get(\"schema_version\") != 1:\n        fail(\"unsupported schema_version\")\n    if cfg[\"source\"] not in (\"synthetic\", \"replay\", \"hackrf\"):\n        fail(\"source must be synthetic, replay or hackrf\")\n    bw = cfg[\"bandwidth_hz\"]\n    if not isinstance(bw, int) or isinstance(bw, bool) or bw <= 0:\n        fail(f\"bandwidth_hz must be a positive integer, got {bw!r}; 0 (auto) is never used\")\n    if cfg[\"sample_rate\"] not in RATES:\n        fail(\"sample_rate must be 8000000 or 20000000\")\n    if not isinstance(cfg[\"center_hz\"], int) or cfg[\"center_hz\"] <= 0:\n        fail(\"center_hz must be a positive integer\")\n    if cfg[\"source\"] == \"hackrf\":\n        if pending:  # --autogain: gains are chosen after validation\n            pass\n        elif cfg[\"lna_db\"] not in range(0, 41, 8) or cfg[\"vga_db\"] not in range(0, 63, 2):\n            fail(\"HackRF gains: LNA 0-40 dB in steps of 8, VGA 0-62 dB in steps of 2\")\n    elif cfg[\"lna_db\"] is not None or cfg[\"vga_db\"] is not None:\n        fail(\"lna_db and vga_db are null unless the source is hackrf\")\n    n = cfg.get(\"expected_samples\")\n    if not isinstance(n, int) or n < 1:\n        fail(\"expected_samples must be a positive integer\")\n    fft = cfg[\"fft_size\"]\n    if fft < 2 or fft & (fft - 1):\n        fail(\"fft_size must be a power of two\")\n    if not cfg[\"window_s\"] > 0:\n        fail(\"window_s must be positive\")\n\n\ndef build(a):\n    source = MODES[a.mode]\n    cfg = dict(DEFAULTS, source=source, remove_dc=not a.no_dc)\n    pair = None\n    if source == \"replay\":\n        meta = Path(a.meta).resolve() if a.meta else repository_pair(a.capture).resolve()\n        if meta.suffix != \".sigmf-meta\":\n            fail(\"--meta needs a .sigmf-meta file with its .sigmf-data beside it\")\n        data = meta.with_suffix(\".sigmf-data\")\n        fs, fc, n = sigmf_check(meta, data)\n        cfg.update(sample_rate=fs, center_hz=fc, expected_samples=n, seconds=n / fs,\n                   original_sigmf_meta=str(meta), database_capture=None if a.meta else a.capture)\n        pair = (meta, data)\n    else:\n        seconds = 2.0 if a.seconds is None else a.seconds\n        if not seconds > 0:\n            fail(\"--seconds must be positive\")\n        if a.center is not None:\n            cfg[\"center_hz\"] = a.center\n        cfg.update(seconds=seconds, expected_samples=round(cfg[\"sample_rate\"] * seconds))\n        if source == \"hackrf\":\n            if a.autogain:\n                cfg.update(lna_db=None, vga_db=None)\n            else:\n                cfg.update(lna_db=24 if a.lna is None else a.lna, vga_db=20 if a.vga is None else a.vga)\n    cfg[\"gain_selected\"] = False\n    validate(cfg, pending=a.autogain)\n    return cfg, pair\n\n\ndef write_truth(work, cfg):\n    seconds = cfg[\"seconds\"]\n    channels = []\n    for ch in SYNTH_CHANNELS:\n        if ch[\"kind\"] == \"tone\":\n            T, s = ch[\"period_s\"], ch[\"on_start_s\"]\n            on = []\n            for k in range(-2, int(seconds // T) + 2):\n                a, b = max(s + k * T, 0.0), min(s + k * T + T / 2, seconds)\n                if b > a:\n                    on.append([round(a, 6), round(b, 6)])\n            tone_hz = ch[\"channel_hz\"] + TONE_OFFSET_HZ\n            channels.append(dict(ch, tone_hz=tone_hz, tone_offset_hz=tone_hz - cfg[\"center_hz\"],\n                                 on_intervals_s=on))\n        else:\n            channels.append(dict(ch, tone_hz=None, on_intervals_s=[[0.0, seconds]]))\n    truth = dict(source=\"synthetic\", sample_rate=cfg[\"sample_rate\"], center_hz=cfg[\"center_hz\"],\n                 seconds=seconds, dc_i=SYNTH_DC[0], dc_q=SYNTH_DC[1],\n                 floor_per_200khz_dbfs=SYNTH_FLOOR_DBFS, noise_band_hz=NOISE_BAND_HZ,\n                 channels=channels)\n    (work / \"truth.json\").write_text(json.dumps(truth, indent=2, allow_nan=False) + \"\\n\")\n\n\ndef profile(a):\n    cfg, pair = build(a)\n    work = (a.work if a.work else FLOW_ROOT / \"runs\" / f\"acq-{cfg['source']}\").resolve()\n    manifest = work / \"run.json\"\n    if manifest.is_file():\n        current = json.loads(manifest.read_text())\n        validate(current)\n        keys = COMPARE + (REPLAY_COMPARE if cfg[\"source\"] == \"replay\" else ())\n        if a.autogain:\n            if not current.get(\"gain_selected\"):\n                fail(f\"{work} holds a manual gain; use a new --work directory for --autogain\")\n            keys = tuple(k for k in keys if k not in (\"lna_db\", \"vga_db\"))  # the selected gain stays\n        for key in keys:\n            if current.get(key) != cfg.get(key):\n                fail(f\"{work} holds a different configuration ({key}: {current.get(key)!r} != \"\n                     f\"{cfg.get(key)!r}); use a new --work directory\")\n        if cfg[\"source\"] == \"replay\" and digest(work / \"source.sigmf-data\") != current.get(\"input_iq_sha256\"):\n            fail(\"the prepared IQ no longer matches the SHA-256 in run.json\")\n        return current, work\n    if work.exists() and any(work.iterdir()):\n        fail(f\"{work} is not empty and has no run.json; use a new or empty --work directory\")\n    if a.autogain:\n        capture = lambda lna, vga, n: hackrf_capture(lna, vga, n, cfg)  # looked up at call time\n        chosen, ladder = select_gain(capture, cfg[\"clip_limit\"], cfg[\"sample_rate\"])\n        if chosen is None:\n            fail(\"no gain on the ladder keeps the near-full-scale ratio at or below clip_limit\")\n        cfg.update(lna_db=chosen[0], vga_db=chosen[1], gain_selected=True,\n                   gain_ladder=[[lna, vga, ratio] for lna, vga, ratio in ladder],\n                   gain_chosen_ratio=chosen[2])\n        validate(cfg)\n        print(f\"autogain: LNA {chosen[0]} dB, VGA {chosen[1]} dB (ratio {chosen[2]:.2e}, \"\n              f\"limit {cfg['clip_limit']:.0e})\", flush=True)\n    work.mkdir(parents=True, exist_ok=True)\n    cfg.update(run_id=str(uuid.uuid4()), prepared_utc=datetime.now(timezone.utc).isoformat())\n    if pair:\n        shutil.copyfile(pair[0], work / \"source.sigmf-meta\")\n        shutil.copyfile(pair[1], work / \"source.sigmf-data\")\n        cfg[\"input_iq_sha256\"] = digest(work / \"source.sigmf-data\")\n    if cfg[\"source\"] == \"synthetic\":\n        write_truth(work, cfg)\n    manifest.write_text(json.dumps(cfg, indent=2, allow_nan=False) + \"\\n\")\n    return cfg, work\n\n\n_RUN = {}\n\n\ndef main(argv):\n    \"\"\"Called from the Python Snippet before the blocks are built. Stores the profile for run_config().\"\"\"\n    a = parse(argv)\n    cfg, work = profile(a)\n    _RUN.clear()\n    _RUN.update(dict(cfg, work=str(work)))\n    print(f\"profile: {work} source={cfg['source']} rate={cfg['sample_rate']} \"\n          f\"centre={cfg['center_hz']} samples={cfg['expected_samples']}\", flush=True)\n\n\ndef current():\n    \"\"\"Profile for block parameters. The snippet runs before any block is built; at GRC design time\n    (no profile yet) this is a nominal profile, and no files are touched.\"\"\"\n    if _RUN:\n        return dict(_RUN)\n    return dict(DEFAULTS, source=\"synthetic\", seconds=2.0, expected_samples=40_000_000, work=\"\")\n"
+  states:
+    coordinate:
+    - 500
+    - 10
+    rotation: 0
+    state: enabled
+- name: acq
+  id: epy_module
+  parameters:
+    alias: ''
+    comment: ''
+    source_code: "\"\"\"Stage 01 source: one complex output backed only by the source the profile selects.\n\nHackRF (Soapy, probed in a subprocess first), SigMF replay (File Source, not looped) or the\nsynthetic source built from native GNU Radio blocks: band-limited noise and tones, each gated\non and off at the times in cli.SYNTH_CHANNELS, a white floor and a DC offset, quantised to\n8 bits and paced by a Throttle.\n\"\"\"\nimport math\nimport subprocess\nimport sys\nfrom pathlib import Path\n\nfrom gnuradio import analog, blocks, gr\nfrom gnuradio import filter as gr_filter\nfrom gnuradio.filter import firdes\n\n\ndef check_hackrf():\n    \"\"\"Probe in a subprocess: an unavailable device can abort the Soapy driver.\"\"\"\n    probe = \"\"\"\ntry:\n    import resource\n    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))\nexcept ImportError:\n    pass\nfrom gnuradio import soapy\ndevice = soapy.source(\"driver=hackrf\", \"fc32\", 1, \"\", \"\", [\"\"], [\"\"])\ndel device\n\"\"\"\n    try:\n        result = subprocess.run([sys.executable, \"-c\", probe], capture_output=True, timeout=8)\n    except subprocess.TimeoutExpired as exc:\n        raise RuntimeError(\"SoapySDR did not respond while probing for a HackRF One.\") from exc\n    if result.returncode:\n        raise RuntimeError(\"Could not open HackRF One through SoapySDR. \"\n                           \"Connect the receiver and check SoapySDRUtil --find=driver=hackrf.\")\n\n\nclass Source(gr.hier_block2):\n    \"\"\"One complex output from the selected source.\"\"\"\n\n    def __init__(self, cfg):\n        gr.hier_block2.__init__(self, \"01 · selected source\", gr.io_signature(0, 0, 0),\n                                gr.io_signature(1, 1, gr.sizeof_gr_complex))\n        if cfg[\"source\"] == \"hackrf\":\n            self._hackrf(cfg)\n        elif cfg[\"source\"] == \"replay\":\n            self._replay(cfg)\n        else:\n            self._synthetic(cfg)\n\n    def _hackrf(self, cfg):\n        check_hackrf()\n        try:\n            from gnuradio import soapy\n            self.radio = soapy.source(\"driver=hackrf\", \"fc32\", 1, \"\", \"\", [\"\"], [\"\"])\n        except (RuntimeError, ImportError) as exc:\n            raise RuntimeError(f\"Could not open HackRF One through SoapySDR: {exc}\") from exc\n        self.radio.set_sample_rate(0, int(cfg[\"sample_rate\"]))\n        self.radio.set_bandwidth(0, int(cfg[\"bandwidth_hz\"]))\n        self.radio.set_frequency(0, int(cfg[\"center_hz\"]))\n        self.radio.set_gain(0, \"AMP\", False)\n        self.radio.set_gain(0, \"LNA\", cfg[\"lna_db\"])\n        self.radio.set_gain(0, \"VGA\", cfg[\"vga_db\"])\n        self.connect(self.radio, self)\n\n    def _replay(self, cfg):\n        # Each item is one signed 8-bit I/Q pair. The file is read once; it is not looped.\n        path = str(Path(cfg[\"work\"]) / \"source.sigmf-data\")\n        reader = blocks.file_source(2, path, False)\n        convert = blocks.interleaved_char_to_complex(True, 128.0)\n        throttle = blocks.throttle(gr.sizeof_gr_complex, int(cfg[\"sample_rate\"]), True)\n        self.connect(reader, convert, throttle, self)\n\n    def _synthetic(self, cfg):\n        import fm_occ01_acquisition_cli as cli\n        fs = float(cfg[\"sample_rate\"])\n        centre = int(cfg[\"center_hz\"])\n        parts = []\n        for index, ch in enumerate(cli.SYNTH_CHANNELS):\n            if ch[\"kind\"] == \"tone\":\n                parts.append(self._tone(fs, centre, ch))\n            else:\n                parts.append(self._band_noise(fs, centre, ch, seed=1000 + index))\n        # White floor: amplitude 1 gives E|x|^2 = 1 (checked by calibration).\n        floor_total_db = cli.SYNTH_FLOOR_DBFS + 10 * math.log10(fs / 200e3)\n        parts.append(analog.noise_source_c(analog.GR_GAUSSIAN, 10 ** (floor_total_db / 20), 7))\n        total = parts[0]\n        for part in parts[1:]:\n            add = blocks.add_vcc(1)\n            self.connect(total, (add, 0))\n            self.connect(part, (add, 1))\n            total = add\n        dc = blocks.add_const_vcc((complex(*cli.SYNTH_DC),))\n        quant = blocks.complex_to_interleaved_char(False, 128.0)\n        pack = blocks.stream_to_vector(gr.sizeof_char, 2)\n        back = blocks.interleaved_char_to_complex(True, 128.0)\n        throttle = blocks.throttle(gr.sizeof_gr_complex, int(fs), True)\n        self.connect(total, dc, quant, pack, back, throttle, self)\n\n    def _tone(self, fs, centre, ch):\n        import fm_occ01_acquisition_cli as cli\n        tone = analog.sig_source_c(fs, analog.GR_SIN_WAVE,\n                                   float(ch[\"channel_hz\"] + cli.TONE_OFFSET_HZ - centre),\n                                   10 ** (ch[\"level_dbfs\"] / 20), 0, 0)\n        gate = analog.sig_source_f(fs, analog.GR_SQR_WAVE, 1.0 / ch[\"period_s\"], 1.0, 0.0,\n                                   cli.gate_phase(ch[\"on_start_s\"], ch[\"period_s\"]))\n        gate_c = blocks.float_to_complex(1)\n        self.connect(gate, (gate_c, 0))\n        self.connect(blocks.null_source(gr.sizeof_float), (gate_c, 1))\n        gated = blocks.multiply_vcc(1)\n        self.connect(tone, (gated, 0))\n        self.connect(gate_c, (gated, 1))\n        return gated\n\n    def _band_noise(self, fs, centre, ch, seed):\n        # Complex white noise, low-passed to +-75 kHz, shifted to the channel centre.\n        # Its in-band power is sigma^2 * sum(h^2), so sigma sets level_dbfs exactly.\n        taps = list(firdes.low_pass(1.0, fs, NOISE_CUTOFF_HZ, NOISE_TRANSITION_HZ))\n        sigma = math.sqrt(10 ** (ch[\"level_dbfs\"] / 10) / sum(t * t for t in taps))\n        src = analog.noise_source_c(analog.GR_GAUSSIAN, sigma, seed)\n        lowpass = gr_filter.fft_filter_ccf(1, taps, 1)\n        shift = analog.sig_source_c(fs, analog.GR_SIN_WAVE, float(ch[\"channel_hz\"] - centre), 1.0, 0, 0)\n        shifted = blocks.multiply_vcc(1)\n        self.connect(src, lowpass, (shifted, 0))\n        self.connect(shift, (shifted, 1))\n        return shifted\n\n\nNOISE_CUTOFF_HZ = 75_000\nNOISE_TRANSITION_HZ = 50_000\n"
+  states:
+    coordinate:
+    - 500
+    - 150
+    rotation: 0
+    state: enabled
+- name: snip
+  id: snippet
+  parameters:
+    alias: ''
+    code: 'cli.main(sys.argv[1:])
+
+      '
+    comment: ''
+    priority: '0'
+    section: init_before_blocks
+  states:
+    coordinate:
+    - 10
+    - 150
+    rotation: 0
+    state: enabled
+- name: selected_source
+  id: epy_block
+  parameters:
+    cfg: cli.current()
+    _source_code: "from gnuradio import gr\nimport numpy as np\n\n\nclass blk(gr.sync_block):\n    \"\"\"One source, selected by the run profile (--real, --database or --synth).\"\"\"\n\n    def __new__(cls, cfg=None):\n        # GRC calls blk() without arguments to read the ports. At run time the factory returns the\n        # hierarchical block of the selected source, so no other source is opened.\n        if cfg is not None:\n            from fm_occ01_acquisition_acq import Source\n            return Source(cfg)\n        return super().__new__(cls)\n\n    def __init__(self, cfg=None):\n        super().__init__(\"01 · selected source\", in_sig=None, out_sig=[np.complex64])\n"
+  states:
+    coordinate:
+    - 10
+    - 400
+    rotation: 0
+    state: enabled
+- name: head
+  id: blocks_head
+  parameters:
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '262144'
+    num_items: int(cli.current()['expected_samples'])
+    type: complex
+    vlen: '1'
+    affinity: ''
+  states:
+    coordinate:
+    - 260
+    - 400
+    rotation: 0
+    state: enabled
+- name: remove_dc_spike
+  id: blocks_correctiq
+  parameters:
+    comment: 'Remove DC Spike: estimates and subtracts the DC offset'
+    alias: ''
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '262144'
+  states:
+    coordinate:
+    - 510
+    - 360
+    rotation: 0
+    state: enabled
+- name: dc_bypass
+  id: blocks_selector
+  parameters:
+    type: complex
+    num_inputs: '2'
+    num_outputs: '1'
+    input_index: int(cli.current()['remove_dc'])
+    output_index: '0'
+    enabled: 'True'
+    showports: 'False'
+    vlen: '1'
+    comment: 0 = raw (--no-dc), 1 = conditioned
+    minoutbuf: '262144'
+  states:
+    coordinate:
+    - 760
+    - 400
+    rotation: 0
+    state: enabled
+- name: iq_sink
+  id: blocks_file_sink
+  parameters:
+    alias: ''
+    comment: ''
+    append: 'False'
+    file: cli.current()['work'] + '/iq.c64'
+    type: complex
+    unbuffered: 'False'
+    vlen: '1'
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    coordinate:
+    - 1010
+    - 400
+    rotation: 0
+    state: enabled
+- name: meter
+  id: epy_block
+  parameters:
+    cfg: cli.current()
+    _source_code: "import json\nfrom pathlib import Path\n\nimport numpy as np\nfrom gnuradio import gr\n\nBLOCK = 1 << 20  # statistics are computed on blocks of this many samples (few numpy calls per second)\n\n\ndef _parts(samples):\n    \"\"\"Float32 view of complex64 samples: interleaved I, Q (no copy).\"\"\"\n    return samples.view(np.float32)\n\n\nclass blk(gr.sync_block):\n    \"\"\"Acquisition meter. Input 0: raw stream. Input 1: conditioned stream (after DC removal).\n\n    Writes <work>/acquisition.json once all expected samples have arrived (or at stop). With no expected\n    count (a live run) it writes at stop. Samples are copied into blocks of 2**20 and the statistics are\n    computed per block over every sample (near_full_scale_ratio is an exact count).\n    \"\"\"\n\n    def __init__(self, cfg=None):\n        super().__init__(\"01 · acquisition meter\", in_sig=[np.complex64, np.complex64], out_sig=None)\n        cfg = dict(cfg or {})\n        self.cfg = cfg\n        expected = cfg.get(\"expected_samples\")\n        self.expected = None if expected is None else int(expected)\n        self.path = Path(cfg.get(\"work\", \".\")) / \"acquisition.json\"\n        self.buf_raw = np.empty(BLOCK, dtype=np.complex64)\n        self.buf_cond = np.empty(BLOCK, dtype=np.complex64)\n        self.pending = 0\n        self.received = 0\n        self.n = 0\n        self.sum_raw = np.zeros(2)\n        self.sumsq_raw = 0.0\n        self.nfs = 0\n        self.sumsq_cond = 0.0\n        self.written = False\n\n    def work(self, input_items, output_items):\n        raw, cond = input_items\n        k = min(len(raw), len(cond))\n        done = 0\n        while done < k:\n            take = min(BLOCK - self.pending, k - done)\n            self.buf_raw[self.pending:self.pending + take] = raw[done:done + take]\n            self.buf_cond[self.pending:self.pending + take] = cond[done:done + take]\n            self.pending += take\n            done += take\n            if self.pending == BLOCK:\n                self._process()\n        self.received += k\n        if not self.written and self.expected is not None and self.received >= self.expected:\n            self._write()\n        return k\n\n    def _process(self):\n        m = self.pending\n        if m == 0:\n            return\n        r = _parts(self.buf_raw[:m])\n        c = _parts(self.buf_cond[:m])\n        self.n += m\n        self.sum_raw += (np.sum(r[0::2], dtype=np.float64), np.sum(r[1::2], dtype=np.float64))\n        self.sumsq_raw += float(np.sum(r * r, dtype=np.float64))\n        magnitude = np.maximum(np.abs(r[0::2]), np.abs(r[1::2]))\n        self.nfs += int(np.count_nonzero(magnitude >= 0.99))\n        self.sumsq_cond += float(np.sum(c * c, dtype=np.float64))\n        self.pending = 0\n\n    def _write(self):\n        if self.written:\n            return\n        self._process()\n        if self.n == 0:\n            return\n        self.written = True\n        n, cfg = self.n, self.cfg\n        ratio = self.nfs / n\n        rec = {\n            \"source\": cfg[\"source\"], \"samples\": n, \"sample_rate\": cfg[\"sample_rate\"],\n            \"center_hz\": cfg[\"center_hz\"], \"bandwidth_hz\": cfg[\"bandwidth_hz\"],\n            \"lna_db\": cfg[\"lna_db\"], \"vga_db\": cfg[\"vga_db\"],\n            \"dc_i\": float(self.sum_raw[0] / n), \"dc_q\": float(self.sum_raw[1] / n),\n            \"power_dbfs_raw\": float(10 * np.log10(max(self.sumsq_raw / n, 1e-30))),\n            \"power_dbfs\": float(10 * np.log10(max(self.sumsq_cond / n, 1e-30))),\n            \"near_full_scale_ratio\": ratio,\n            \"clipping\": bool(ratio > cfg[\"clip_limit\"]),\n            \"gain_selected\": bool(cfg.get(\"gain_selected\", False)),\n            \"units\": \"dBFS\", \"calibration\": \"none\", \"screening_only\": True,\n        }\n        self.path.write_text(json.dumps(rec, indent=2, allow_nan=False) + \"\\n\")\n\n    def stop(self):\n        self._write()\n        return True\n"
+  states:
+    coordinate:
+    - 1010
+    - 560
+    rotation: 0
+    state: enabled
+connections:
+- - selected_source
+  - '0'
+  - head
+  - '0'
+- - head
+  - '0'
+  - remove_dc_spike
+  - '0'
+- - head
+  - '0'
+  - dc_bypass
+  - '0'
+- - head
+  - '0'
+  - meter
+  - '0'
+- - remove_dc_spike
+  - '0'
+  - dc_bypass
+  - '1'
+- - dc_bypass
+  - '0'
+  - iq_sink
+  - '0'
+- - dc_bypass
+  - '0'
+  - meter
+  - '1'
+metadata:
+  file_format: 1

@@ -1,0 +1,249 @@
+options:
+  parameters:
+    author: ''
+    catch_exceptions: 'True'
+    category: '[fm-occupancy]'
+    cmake_opt: ''
+    comment: ''
+    copyright: ''
+    description: 'FM occupancy stage 02: averaged channel PSD'
+    gen_cmake: 'On'
+    gen_linking: dynamic
+    generate_options: no_gui
+    hier_block_src_path: '.:'
+    id: fm_occ02_channelization
+    max_nouts: '0'
+    output_language: python
+    qt_qss_theme: ''
+    realtime_scheduling: ''
+    run_options: run
+    sample_rate: '32000'
+    thread_safe_setters: ''
+    title: FM occupancy 02 · channelization
+  states:
+    coordinate:
+    - 8
+    - 8
+    rotation: 0
+    state: enabled
+blocks:
+- name: note
+  id: note
+  parameters:
+    note: 'Stage 02 channelization (fm_occ02_channelization). Input iq.c64 (cf32_le). Chain: Stream to Vector (fft_size) ->
+      FFT (forward, Blackman taps, shift: lowest frequency first) -> Complex to Mag^2 -> Multiply Const (1/(N*sum w^2) times
+      1/N: each window is the mean over its N frames, and the sum over bins equals the mean power) -> Integrate (decimation
+      = N = frames_per_window, vlen fft_size): one non-overlapping sum per window, element-wise over the bins -> File Sink
+      psd.f32. One output vector per window of N frames (window_s_actual seconds); no warm-up and no overlap. No Log Power
+      FFT. Output: float32 vectors of fft_size bins, FFT-shifted.'
+    comment: ''
+  states:
+    coordinate:
+    - 10
+    - 10
+    rotation: 0
+    state: enabled
+- name: cli
+  id: epy_module
+  parameters:
+    alias: ''
+    comment: ''
+    source_code: "\"\"\"Stage 02 command line: --work only. Reads <work>/run.json written by stage 01 and derives the\nwindow\
+      \ parameters (frames per window, Blackman taps, normalisation, IIR coefficient).\"\"\"\nimport argparse\nimport json\n\
+      from pathlib import Path\n\nfrom gnuradio.fft import window\n\n_RUN = {}\n\n\ndef fail(message):\n    raise SystemExit(f\"\
+      error: {message}\")\n\n\ndef validate(cfg):\n    if cfg.get(\"schema_version\") != 1:\n        fail(\"unsupported schema_version\
+      \ in run.json\")\n    bw = cfg.get(\"bandwidth_hz\")\n    if not isinstance(bw, int) or isinstance(bw, bool) or bw <=\
+      \ 0:\n        fail(f\"bandwidth_hz must be a positive integer, got {bw!r}; 0 (auto) is never used\")\n    if cfg.get(\"\
+      sample_rate\") not in (8_000_000, 20_000_000):\n        fail(\"sample_rate must be 8000000 or 20000000\")\n    fft =\
+      \ cfg.get(\"fft_size\")\n    if not isinstance(fft, int) or fft < 2 or fft & (fft - 1):\n        fail(\"fft_size must\
+      \ be a power of two\")\n    if not cfg.get(\"window_s\", 0) > 0:\n        fail(\"window_s must be positive\")\n\n\n\
+      def main(argv):\n    \"\"\"Called from the Python Snippet. Stores the run profile for params().\"\"\"\n    p = argparse.ArgumentParser(prog=\"\
+      fm_occ02_channelization\",\n                                description=\"FM occupancy stage 02: averaged channel PSD\"\
+      )\n    p.add_argument(\"--work\", type=Path, required=True, help=\"run directory written by stage 01\")\n    a = p.parse_args(argv)\n\
+      \    work = a.work.resolve()\n    manifest = work / \"run.json\"\n    if not manifest.is_file():\n        fail(f\"{manifest}\
+      \ not found; run stage 01 first\")\n    cfg = json.loads(manifest.read_text())\n    validate(cfg)\n    iq = work / \"\
+      iq.c64\"\n    if not iq.is_file():\n        fail(f\"{iq} not found; run stage 01 first\")\n    if iq.stat().st_size\
+      \ % 8:\n        fail(\"iq.c64 is not a whole number of complex samples\")\n    _RUN.clear()\n    _RUN.update(dict(cfg,\
+      \ work=str(work)))\n\n\ndef current():\n    \"\"\"Profile for block parameters; at GRC design time a nominal profile\
+      \ (no files are read).\"\"\"\n    if _RUN:\n        return dict(_RUN)\n    return dict(source=\"synthetic\", sample_rate=20_000_000,\
+      \ fft_size=8192, window_s=0.1, work=\"\")\n\n\ndef params():\n    cfg = current()\n    fft = int(cfg[\"fft_size\"])\n\
+      \    taps = list(window.blackman(fft))\n    frames = max(1, round(cfg[\"window_s\"] * cfg[\"sample_rate\"] / fft))\n\
+      \    work = Path(cfg[\"work\"]) if cfg[\"work\"] else Path(\".\")\n    return dict(\n        fft=fft,\n        taps=taps,\n\
+      \        norm=1.0 / (fft * sum(t * t for t in taps)),\n        frames=frames,\n        alpha=2.0 / frames,\n       \
+      \ iq=str(work / \"iq.c64\"),\n        psd=str(work / \"psd.f32\"),\n        window_actual_s=frames * fft / cfg[\"sample_rate\"\
+      ],\n    )\n"
+  states:
+    coordinate:
+    - 500
+    - 10
+    rotation: 0
+    state: enabled
+- name: snip
+  id: snippet
+  parameters:
+    alias: ''
+    code: 'cli.main(sys.argv[1:])
+
+      '
+    comment: ''
+    priority: '0'
+    section: init_before_blocks
+  states:
+    coordinate:
+    - 10
+    - 150
+    rotation: 0
+    state: enabled
+- name: iq_source
+  id: blocks_file_source
+  parameters:
+    alias: ''
+    comment: ''
+    begin_tag: pmt.PMT_NIL
+    file: cli.params()['iq']
+    length: '0'
+    offset: '0'
+    repeat: 'False'
+    type: complex
+    vlen: '1'
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    coordinate:
+    - 10
+    - 300
+    rotation: 0
+    state: enabled
+- name: to_vector
+  id: blocks_stream_to_vector
+  parameters:
+    alias: ''
+    comment: ''
+    num_items: cli.params()['fft']
+    type: complex
+    vlen: '1'
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    coordinate:
+    - 260
+    - 300
+    rotation: 0
+    state: enabled
+- name: spectrum
+  id: fft_vxx
+  parameters:
+    alias: ''
+    comment: ''
+    fft_size: cli.params()['fft']
+    forward: 'True'
+    nthreads: '1'
+    shift: 'True'
+    type: complex
+    window: cli.params()['taps']
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    coordinate:
+    - 510
+    - 300
+    rotation: 0
+    state: enabled
+- name: mag2
+  id: blocks_complex_to_mag_squared
+  parameters:
+    alias: ''
+    comment: ''
+    vlen: cli.params()['fft']
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    coordinate:
+    - 760
+    - 300
+    rotation: 0
+    state: enabled
+- name: normalise
+  id: blocks_multiply_const_xx
+  parameters:
+    alias: ''
+    comment: 1/(N sum w^2) and 1/N folded in
+    const: cli.params()['norm'] / cli.params()['frames']
+    type: float
+    vlen: cli.params()['fft']
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    coordinate:
+    - 1010
+    - 300
+    rotation: 0
+    state: enabled
+- name: window_sum
+  id: blocks_integrate_xx
+  parameters:
+    alias: ''
+    comment: one non-overlapping sum per window
+    decim: cli.params()['frames']
+    type: float
+    vlen: cli.params()['fft']
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    coordinate:
+    - 1260
+    - 300
+    rotation: 0
+    state: enabled
+- name: psd_sink
+  id: blocks_file_sink
+  parameters:
+    alias: ''
+    comment: ''
+    append: 'False'
+    file: cli.params()['psd']
+    type: float
+    unbuffered: 'False'
+    vlen: cli.params()['fft']
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    coordinate:
+    - 1510
+    - 300
+    rotation: 0
+    state: enabled
+connections:
+- - iq_source
+  - '0'
+  - to_vector
+  - '0'
+- - to_vector
+  - '0'
+  - spectrum
+  - '0'
+- - spectrum
+  - '0'
+  - mag2
+  - '0'
+- - mag2
+  - '0'
+  - normalise
+  - '0'
+- - normalise
+  - '0'
+  - window_sum
+  - '0'
+- - window_sum
+  - '0'
+  - psd_sink
+  - '0'
+metadata:
+  file_format: 1
