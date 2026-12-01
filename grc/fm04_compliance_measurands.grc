@@ -1,0 +1,108 @@
+options:
+  parameters:
+    id: fm04_compliance_measurands
+    title: 04 Measurand estimation
+    author: ''
+    copyright: ''
+    description: 20 ms windows, IQ quality checks, and exploratory uncalibrated measurands.
+    generate_options: no_gui
+    output_language: python
+    gen_linking: dynamic
+    thread_safe_setters: ''
+    run_options: run
+    catch_exceptions: 'True'
+    run_command: '{python} -u {filename}'
+    hier_block_src_path: '.:'
+  states:
+    coordinate:
+    - 16
+    - 16
+    rotation: 0
+    state: enabled
+blocks:
+- name: lab_imports
+  id: import
+  parameters:
+    imports: import fm_lab
+  states:
+    coordinate:
+    - 340
+    - 16
+    rotation: 0
+    state: enabled
+- name: recover_mpx
+  id: blocks_file_source
+  parameters:
+    file: fm_lab.path('mpx.f32')
+    type: float
+    repeat: 'False'
+  states:
+    coordinate:
+    - 16
+    - 155
+    rotation: 0
+    state: enabled
+- name: recover_power
+  id: blocks_file_source
+  parameters:
+    file: fm_lab.path('channel_power.f32')
+    type: float
+    repeat: 'False'
+  states:
+    coordinate:
+    - 16
+    - 370
+    rotation: 0
+    state: enabled
+- name: measure_windows
+  id: epy_block
+  parameters:
+    _source_code: "import fm_blocks\n\n\nclass blk(fm_blocks.Measure):\n    def __init__(self):\n    \
+      \    super().__init__()\n"
+  states:
+    coordinate:
+    - 590
+    - 155
+    rotation: 0
+    state: enabled
+- name: mpx_windows
+  id: blocks_stream_to_vector
+  parameters:
+    type: float
+    num_items: fm_lab.WINDOW
+  states:
+    coordinate:
+    - 310
+    - 155
+    rotation: 0
+    state: enabled
+- name: power_windows
+  id: blocks_stream_to_vector
+  parameters:
+    type: float
+    num_items: fm_lab.WINDOW
+  states:
+    coordinate:
+    - 310
+    - 370
+    rotation: 0
+    state: enabled
+connections:
+- - recover_mpx
+  - '0'
+  - mpx_windows
+  - '0'
+- - mpx_windows
+  - '0'
+  - measure_windows
+  - '0'
+- - recover_power
+  - '0'
+  - power_windows
+  - '0'
+- - power_windows
+  - '0'
+  - measure_windows
+  - '1'
+metadata:
+  file_format: 1

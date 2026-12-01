@@ -1,0 +1,685 @@
+options:
+  parameters:
+    id: fm_live_06_archive
+    title: Continuous FM · 06 archive
+    author: ''
+    copyright: ''
+    description: Pipeline por muestras en continuo. SIGMF en bucle o Soapy RX.
+    generate_options: qt_gui
+    output_language: python
+    gen_linking: dynamic
+    thread_safe_setters: ''
+    run_options: run
+    catch_exceptions: 'True'
+    run_command: '{python} -u {filename}'
+    hier_block_src_path: '.:'
+  states:
+    coordinate:
+    - 16
+    - 16
+    rotation: 0
+    state: enabled
+blocks:
+- name: lab_imports
+  id: import
+  parameters:
+    imports: 'import fm_lab
+
+      import fm_live
+
+      import math
+
+      from gnuradio.fft import window'
+  states:
+    coordinate:
+    - 340
+    - 16
+    rotation: 0
+    state: enabled
+- name: views
+  id: qtgui_tab_widget
+  parameters:
+    num_tabs: '4'
+    label0: Wideband
+    label1: FM channel
+    label2: MPX and audio
+    label3: Measurands
+  states:
+    coordinate:
+    - 700
+    - 16
+    rotation: 0
+    state: enabled
+- name: cfg
+  id: variable
+  parameters:
+    value: fm_live.config(False)
+  states:
+    coordinate:
+    - 16
+    - 120
+    rotation: 0
+    state: enabled
+- name: rate_wide
+  id: variable
+  parameters:
+    value: cfg['sample_rate']
+  states:
+    coordinate:
+    - 295
+    - 120
+    rotation: 0
+    state: enabled
+- name: rate_channel
+  id: variable
+  parameters:
+    value: fm_lab.CHANNEL_RATE
+  states:
+    coordinate:
+    - 550
+    - 120
+    rotation: 0
+    state: enabled
+- name: offset_hz
+  id: variable
+  parameters:
+    value: cfg['station_hz']-cfg['center_hz']
+  states:
+    coordinate:
+    - 780
+    - 120
+    rotation: 0
+    state: enabled
+- name: iq_image
+  id: variable
+  parameters:
+    value: fm_lab.iq_coeff(complex(cfg['iq_image_real'], cfg['iq_image_imag']))
+  states:
+    coordinate:
+    - 1060
+    - 95
+    rotation: 0
+    state: enabled
+- name: iq_scale
+  id: variable
+  parameters:
+    value: 1.0/(1.0-abs(iq_image)**2)
+  states:
+    coordinate:
+    - 1370
+    - 95
+    rotation: 0
+    state: enabled
+- name: sigmf_iq_loop
+  id: blocks_file_source
+  parameters:
+    file: fm_lab.path('source.sigmf-data')
+    type: byte
+    vlen: '2'
+    repeat: 'True'
+    length: cfg['loop_samples']
+  states:
+    coordinate:
+    - 16
+    - 275
+    rotation: 0
+    state: enabled
+- name: iq_cf32
+  id: blocks_interleaved_char_to_complex
+  parameters:
+    vector_input: 'True'
+    scale_factor: '128.0'
+  states:
+    coordinate:
+    - 297
+    - 275
+    rotation: 0
+    state: enabled
+- name: replay_clock
+  id: blocks_throttle2
+  parameters:
+    type: complex
+    samples_per_second: rate_wide
+    limit: time
+    maximum: '0.005'
+  states:
+    coordinate:
+    - 557
+    - 275
+    rotation: 0
+    state: enabled
+- name: remove_dc_spike
+  id: blocks_correctiq
+  parameters:
+    comment: Remove DC Spike estimates and subtracts the I/Q bias near DC.
+  states:
+    coordinate:
+    - 820
+    - 430
+    rotation: 0
+    state: enabled
+- name: dc_bypass
+  id: blocks_selector
+  parameters:
+    type: complex
+    num_outputs: '1'
+    input_index: int(cfg['remove_dc'])
+    showports: 'False'
+  states:
+    coordinate:
+    - 1045
+    - 275
+    rotation: 0
+    state: enabled
+- name: direct_iq
+  id: blocks_multiply_const_xx
+  parameters:
+    type: complex
+    const: iq_scale
+  states:
+    coordinate:
+    - 1280
+    - 275
+    rotation: 0
+    state: enabled
+- name: make_image
+  id: blocks_conjugate_cc
+  parameters: {}
+  states:
+    coordinate:
+    - 1280
+    - 463
+    rotation: 0
+    state: enabled
+- name: weight_image
+  id: blocks_multiply_const_xx
+  parameters:
+    type: complex
+    const: -iq_image*iq_scale
+  states:
+    coordinate:
+    - 1520
+    - 463
+    rotation: 0
+    state: enabled
+- name: iq_image_cancelled
+  id: blocks_add_xx
+  parameters:
+    type: complex
+  states:
+    coordinate:
+    - 1755
+    - 275
+    rotation: 0
+    state: enabled
+- name: wide_fft
+  id: qtgui_freq_sink_x
+  parameters:
+    type: complex
+    name: Wideband spectrum · DC and I/Q image
+    fc: cfg['center_hz']
+    bw: rate_wide
+    fftsize: '8192'
+    nconnections: '2'
+    label1: Raw IQ
+    label2: After DC and I/Q correction
+    color1: blue
+    color2: red
+    gui_hint: 'views@0: 0,0,1,1'
+    average: '0.2'
+    grid: 'True'
+    ymin: '-120'
+    ymax: '0'
+  states:
+    coordinate:
+    - 1980
+    - 275
+    rotation: 0
+    state: enabled
+- name: wide_mag2
+  id: blocks_complex_to_mag_squared
+  parameters: {}
+  states:
+    coordinate:
+    - 830
+    - 625
+    rotation: 0
+    state: enabled
+- name: wide_sum_1000
+  id: blocks_integrate_xx
+  parameters:
+    type: float
+    decim: '1000'
+  states:
+    coordinate:
+    - 1105
+    - 625
+    rotation: 0
+    state: enabled
+- name: wide_sum_20ms
+  id: blocks_integrate_xx
+  parameters:
+    type: float
+    decim: rate_wide//50000
+  states:
+    coordinate:
+    - 1370
+    - 625
+    rotation: 0
+    state: enabled
+- name: wide_mean
+  id: blocks_multiply_const_xx
+  parameters:
+    type: float
+    const: 50/rate_wide
+  states:
+    coordinate:
+    - 1645
+    - 625
+    rotation: 0
+    state: enabled
+- name: wide_level
+  id: qtgui_time_sink_x
+  parameters:
+    type: float
+    name: Raw IQ digital power
+    gui_hint: 'views@0: 1,0,1,1'
+    srate: '50'
+    size: '100'
+    yunit: rel.
+    ymin: '0'
+    ymax: '2'
+    grid: 'True'
+  states:
+    coordinate:
+    - 1920
+    - 625
+    rotation: 0
+    state: enabled
+- name: tune_to_channel
+  id: freq_xlating_fir_filter_xxx
+  parameters:
+    type: ccf
+    center_freq: offset_hz
+    samp_rate: rate_wide
+    decim: rate_wide//fm_live.TUNE_RATE
+    taps: firdes.low_pass_2(1.0,rate_wide,450e3,350e3,55,window.WIN_KAISER)
+  states:
+    coordinate:
+    - 830
+    - 855
+    rotation: 0
+    state: enabled
+- name: channel_select
+  id: low_pass_filter
+  parameters:
+    type: fir_filter_ccf
+    samp_rate: fm_live.TUNE_RATE
+    decim: '5'
+    cutoff_freq: 115e3
+    width: 30e3
+    win: window.WIN_KAISER
+  states:
+    coordinate:
+    - 1105
+    - 855
+    rotation: 0
+    state: enabled
+- name: tracking_input
+  id: blocks_stream_to_vector
+  parameters:
+    type: complex
+    num_items: fm_lab.WINDOW
+  states:
+    coordinate:
+    - 1380
+    - 855
+    rotation: 0
+    state: enabled
+- name: track_live
+  id: epy_block
+  parameters:
+    _source_code: "import fm_live\n\n\nclass blk(fm_live.TrackLive):\n    def __init__(self):\n      \
+      \  super().__init__()\n"
+  states:
+    coordinate:
+    - 1655
+    - 855
+    rotation: 0
+    state: enabled
+- name: channel_stream
+  id: blocks_vector_to_stream
+  parameters:
+    type: complex
+    num_items: fm_lab.WINDOW
+  states:
+    coordinate:
+    - 1930
+    - 855
+    rotation: 0
+    state: enabled
+- name: channel_fft
+  id: qtgui_freq_sink_x
+  parameters:
+    type: complex
+    name: Main channel spectrum
+    fc: cfg['station_hz']
+    bw: rate_channel
+    fftsize: '4096'
+    gui_hint: 'views@1: 0,0,1,1'
+    average: '0.2'
+    grid: 'True'
+    freqhalf: 'True'
+    autoscale: 'True'
+  states:
+    coordinate:
+    - 2205
+    - 855
+    rotation: 0
+    state: enabled
+- name: fm_to_mpx
+  id: analog_quadrature_demod_cf
+  parameters:
+    gain: rate_channel/(2*math.pi)
+  states:
+    coordinate:
+    - 2205
+    - 975
+    rotation: 0
+    state: enabled
+- name: mpx_fft
+  id: qtgui_freq_sink_x
+  parameters:
+    type: float
+    name: MPX spectrum · 19 kHz pilot and 57 kHz band
+    fc: '0'
+    bw: rate_channel
+    fftsize: '4096'
+    gui_hint: 'views@2: 0,0,1,1'
+    average: '0.2'
+    grid: 'True'
+    freqhalf: 'False'
+    autoscale: 'True'
+  states:
+    coordinate:
+    - 2480
+    - 975
+    rotation: 0
+    state: enabled
+- name: mono_filter
+  id: low_pass_filter
+  parameters:
+    type: fir_filter_fff
+    decim: '8'
+    samp_rate: rate_channel
+    cutoff_freq: 15e3
+    width: 3e3
+  states:
+    coordinate:
+    - 2480
+    - 1195
+    rotation: 0
+    state: enabled
+- name: mono_deemphasis
+  id: analog_fm_deemph
+  parameters:
+    samp_rate: 50e3
+    tau: 75e-6
+  states:
+    coordinate:
+    - 2755
+    - 1195
+    rotation: 0
+    state: enabled
+- name: normalize_audio
+  id: blocks_multiply_const_xx
+  parameters:
+    type: float
+    const: 1.0/75000
+  states:
+    coordinate:
+    - 3020
+    - 1195
+    rotation: 0
+    state: enabled
+- name: audio_preview
+  id: qtgui_time_sink_x
+  parameters:
+    type: float
+    name: Mono audio · time domain
+    gui_hint: 'views@2: 1,0,1,1'
+    srate: '50000'
+    size: '1024'
+    yunit: rel.
+    ymin: '-1'
+    ymax: '1'
+    grid: 'True'
+  states:
+    coordinate:
+    - 3290
+    - 1195
+    rotation: 0
+    state: enabled
+- name: mpx_windows
+  id: blocks_stream_to_vector
+  parameters:
+    type: float
+    num_items: fm_lab.WINDOW
+  states:
+    coordinate:
+    - 2480
+    - 1465
+    rotation: 0
+    state: enabled
+- name: iq_power_windows
+  id: blocks_complex_to_mag_squared
+  parameters:
+    vlen: fm_lab.WINDOW
+  states:
+    coordinate:
+    - 2205
+    - 1465
+    rotation: 0
+    state: enabled
+- name: measure_live
+  id: epy_block
+  parameters:
+    _source_code: "import fm_live\n\n\nclass blk(fm_live.MeasureLive):\n    def __init__(self):\n    \
+      \    super().__init__(publish=True, include_iq=True)\n"
+  states:
+    coordinate:
+    - 2755
+    - 1465
+    rotation: 0
+    state: enabled
+- name: peak_over_time
+  id: qtgui_time_sink_x
+  parameters:
+    type: float
+    name: Peak deviation per window · NaN if invalid
+    gui_hint: 'views@3: 0,0,1,1'
+    srate: '50'
+    size: '100'
+    yunit: kHz
+    ymin: '0'
+    ymax: '185'
+    grid: 'True'
+  states:
+    coordinate:
+    - 3030
+    - 1465
+    rotation: 0
+    state: enabled
+- name: evaluate_live
+  id: epy_block
+  parameters:
+    _source_code: "import fm_live\n\n\nclass blk(fm_live.RulesLive):\n    def __init__(self):\n      \
+      \  super().__init__(publish=True)\n"
+  states:
+    coordinate:
+    - 3030
+    - 1700
+    rotation: 0
+    state: enabled
+- name: archive_live
+  id: epy_block
+  parameters:
+    _source_code: "import fm_live\n\n\nclass blk(fm_live.ArchiveLive):\n    def __init__(self):\n    \
+      \    super().__init__()\n"
+  states:
+    coordinate:
+    - 3310
+    - 1700
+    rotation: 0
+    state: enabled
+connections:
+- - sigmf_iq_loop
+  - '0'
+  - iq_cf32
+  - '0'
+- - iq_cf32
+  - '0'
+  - replay_clock
+  - '0'
+- - replay_clock
+  - '0'
+  - dc_bypass
+  - '0'
+- - replay_clock
+  - '0'
+  - remove_dc_spike
+  - '0'
+- - remove_dc_spike
+  - '0'
+  - dc_bypass
+  - '1'
+- - dc_bypass
+  - '0'
+  - direct_iq
+  - '0'
+- - direct_iq
+  - '0'
+  - iq_image_cancelled
+  - '0'
+- - dc_bypass
+  - '0'
+  - make_image
+  - '0'
+- - make_image
+  - '0'
+  - weight_image
+  - '0'
+- - weight_image
+  - '0'
+  - iq_image_cancelled
+  - '1'
+- - replay_clock
+  - '0'
+  - wide_fft
+  - '0'
+- - iq_image_cancelled
+  - '0'
+  - wide_fft
+  - '1'
+- - replay_clock
+  - '0'
+  - wide_mag2
+  - '0'
+- - wide_mag2
+  - '0'
+  - wide_sum_1000
+  - '0'
+- - wide_sum_1000
+  - '0'
+  - wide_sum_20ms
+  - '0'
+- - wide_sum_20ms
+  - '0'
+  - wide_mean
+  - '0'
+- - wide_mean
+  - '0'
+  - wide_level
+  - '0'
+- - iq_image_cancelled
+  - '0'
+  - tune_to_channel
+  - '0'
+- - tune_to_channel
+  - '0'
+  - channel_select
+  - '0'
+- - channel_select
+  - '0'
+  - tracking_input
+  - '0'
+- - tracking_input
+  - '0'
+  - track_live
+  - '0'
+- - track_live
+  - '0'
+  - channel_stream
+  - '0'
+- - channel_stream
+  - '0'
+  - channel_fft
+  - '0'
+- - channel_stream
+  - '0'
+  - fm_to_mpx
+  - '0'
+- - fm_to_mpx
+  - '0'
+  - mpx_fft
+  - '0'
+- - fm_to_mpx
+  - '0'
+  - mono_filter
+  - '0'
+- - mono_filter
+  - '0'
+  - mono_deemphasis
+  - '0'
+- - mono_deemphasis
+  - '0'
+  - normalize_audio
+  - '0'
+- - normalize_audio
+  - '0'
+  - audio_preview
+  - '0'
+- - fm_to_mpx
+  - '0'
+  - mpx_windows
+  - '0'
+- - mpx_windows
+  - '0'
+  - measure_live
+  - '0'
+- - track_live
+  - '0'
+  - iq_power_windows
+  - '0'
+- - iq_power_windows
+  - '0'
+  - measure_live
+  - '1'
+- - track_live
+  - '0'
+  - measure_live
+  - '2'
+- - measure_live
+  - '0'
+  - peak_over_time
+  - '0'
+- - measure_live
+  - windows
+  - evaluate_live
+  - windows
+- - evaluate_live
+  - decisions
+  - archive_live
+  - decisions
+metadata:
+  file_format: 1

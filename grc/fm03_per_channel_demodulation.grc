@@ -1,0 +1,324 @@
+options:
+  parameters:
+    alias: ''
+    author: ''
+    catch_exceptions: 'True'
+    comment: ''
+    copyright: ''
+    description: MPX in Hz, unsquelched IQ power, mono audio, and the RDS band.
+    gen_linking: dynamic
+    generate_options: no_gui
+    generator_class_name: PythonNoGuiGenerator
+    generator_module: gnuradio.grc.workflows.python_nogui
+    hier_block_src_path: '.:'
+    id: fm03_per_channel_demodulation
+    max_nouts: '0'
+    output_language: python
+    realtime_scheduling: ''
+    run_command: '{python} -u {filename}'
+    run_options: run
+    thread_safe_setters: ''
+    title: 03 Per-channel demodulation
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 16
+    - 16
+    rotation: 0
+    state: enabled
+blocks:
+- name: around_57khz
+  id: band_pass_filter
+  parameters:
+    affinity: ''
+    alias: ''
+    beta: '6.76'
+    comment: ''
+    decim: '1'
+    gain: '1'
+    high_cutoff_freq: 60e3
+    interp: '1'
+    low_cutoff_freq: 54e3
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    samp_rate: fm_lab.CHANNEL_RATE
+    type: fir_filter_fff
+    width: 2e3
+    win: window.WIN_HAMMING
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 600
+    - 460.0
+    rotation: 0
+    state: enabled
+- name: audio_scale
+  id: blocks_multiply_const_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    const: 1.0/75000
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: float
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1128
+    - 328.0
+    rotation: 0
+    state: enabled
+- name: channel_power
+  id: blocks_complex_to_mag_squared
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 128
+    - 400.0
+    rotation: 0
+    state: enabled
+- name: fm_discriminator
+  id: analog_quadrature_demod_cf
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    gain: fm_lab.CHANNEL_RATE/(2*math.pi)
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 300
+    - 155
+    rotation: 0
+    state: enabled
+- name: lab_imports
+  id: import
+  parameters:
+    alias: ''
+    comment: ''
+    imports: 'import fm_lab
+
+      import math'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 240
+    - 16.0
+    rotation: 0
+    state: enabled
+- name: listening_deemphasis
+  id: analog_fm_deemph
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    samp_rate: 50e3
+    tau: 75e-6
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 880
+    - 312.0
+    rotation: 0
+    state: enabled
+- name: mono_and_decimation
+  id: low_pass_filter
+  parameters:
+    affinity: ''
+    alias: ''
+    beta: '6.76'
+    comment: ''
+    cutoff_freq: 15e3
+    decim: '8'
+    gain: '1'
+    interp: '1'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    samp_rate: fm_lab.CHANNEL_RATE
+    type: fir_filter_fff
+    width: 3e3
+    win: window.WIN_HAMMING
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 608
+    - 272.0
+    rotation: 0
+    state: enabled
+- name: mono_audio
+  id: blocks_file_sink
+  parameters:
+    affinity: ''
+    alias: ''
+    append: 'False'
+    comment: ''
+    file: fm_lab.path('audio_50k.f32')
+    type: float
+    unbuffered: 'False'
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1360
+    - 312.0
+    rotation: 0
+    state: enabled
+- name: mpx_hz
+  id: blocks_file_sink
+  parameters:
+    affinity: ''
+    alias: ''
+    append: 'False'
+    comment: ''
+    file: fm_lab.path('mpx.f32')
+    type: float
+    unbuffered: 'False'
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 570
+    - 155
+    rotation: 0
+    state: enabled
+- name: power_per_sample
+  id: blocks_file_sink
+  parameters:
+    affinity: ''
+    alias: ''
+    append: 'False'
+    comment: ''
+    file: fm_lab.path('channel_power.f32')
+    type: float
+    unbuffered: 'False'
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 344
+    - 376.0
+    rotation: 0
+    state: enabled
+- name: rds_diagnostic
+  id: blocks_file_sink
+  parameters:
+    affinity: ''
+    alias: ''
+    append: 'False'
+    comment: ''
+    file: fm_lab.path('rds_band.f32')
+    type: float
+    unbuffered: 'False'
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 888
+    - 512.0
+    rotation: 0
+    state: enabled
+- name: tracked_channel
+  id: blocks_file_source
+  parameters:
+    affinity: ''
+    alias: ''
+    begin_tag: pmt.PMT_NIL
+    comment: ''
+    file: fm_lab.path('channel.c64')
+    length: '0'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    offset: '0'
+    repeat: 'False'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 16
+    - 155
+    rotation: 0
+    state: enabled
+connections:
+- - around_57khz
+  - '0'
+  - rds_diagnostic
+  - '0'
+- - audio_scale
+  - '0'
+  - mono_audio
+  - '0'
+- - channel_power
+  - '0'
+  - power_per_sample
+  - '0'
+- - fm_discriminator
+  - '0'
+  - around_57khz
+  - '0'
+- - fm_discriminator
+  - '0'
+  - mono_and_decimation
+  - '0'
+- - fm_discriminator
+  - '0'
+  - mpx_hz
+  - '0'
+- - listening_deemphasis
+  - '0'
+  - audio_scale
+  - '0'
+- - mono_and_decimation
+  - '0'
+  - listening_deemphasis
+  - '0'
+- - tracked_channel
+  - '0'
+  - channel_power
+  - '0'
+- - tracked_channel
+  - '0'
+  - fm_discriminator
+  - '0'
+metadata:
+  file_format: 1
+  grc_version: 3.10.12.0

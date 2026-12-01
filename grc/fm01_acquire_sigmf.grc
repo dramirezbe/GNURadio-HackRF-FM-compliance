@@ -1,0 +1,267 @@
+options:
+  parameters:
+    alias: ''
+    author: ''
+    catch_exceptions: 'True'
+    comment: ''
+    copyright: ''
+    description: Convert recorded or synthetic ci8 SigMF to complex wideband IQ.
+    gen_linking: dynamic
+    generate_options: no_gui
+    generator_class_name: PythonNoGuiGenerator
+    generator_module: gnuradio.grc.workflows.python_nogui
+    hier_block_src_path: '.:'
+    id: fm01_acquire_sigmf
+    max_nouts: '0'
+    output_language: python
+    realtime_scheduling: ''
+    run_command: '{python} -u {filename}'
+    run_options: run
+    thread_safe_setters: ''
+    title: 01 SigMF acquisition
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 16
+    - 16
+    rotation: 0
+    state: enabled
+blocks:
+- name: cfg
+  id: variable
+  parameters:
+    comment: ''
+    value: fm_lab.config()
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 264
+    - 96.0
+    rotation: 0
+    state: enabled
+- name: rate_wide
+  id: variable
+  parameters:
+    comment: ''
+    value: cfg['sample_rate']
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 232
+    - 16.0
+    rotation: 0
+    state: enabled
+- name: average_20ms
+  id: blocks_multiply_const_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    const: 50.0/rate_wide
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: float
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1245
+    - 430
+    rotation: 0
+    state: enabled
+- name: instantaneous_power
+  id: blocks_complex_to_mag_squared
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 550
+    - 430
+    rotation: 0
+    state: enabled
+- name: iq_signed_bytes
+  id: blocks_interleaved_char_to_complex
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    scale_factor: '128.0'
+    vector_input: 'False'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 290
+    - 245
+    rotation: 0
+    state: enabled
+- name: lab_imports
+  id: import
+  parameters:
+    alias: ''
+    comment: ''
+    imports: import fm_lab
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 340
+    - 16
+    rotation: 0
+    state: enabled
+- name: sigmf_data
+  id: blocks_file_source
+  parameters:
+    affinity: ''
+    alias: ''
+    begin_tag: pmt.PMT_NIL
+    comment: ''
+    file: fm_lab.path('source.sigmf-data')
+    length: '0'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    offset: '0'
+    repeat: 'False'
+    type: byte
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 16
+    - 245
+    rotation: 0
+    state: enabled
+- name: sum_1000
+  id: blocks_integrate_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    decim: '1000'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: float
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 795
+    - 430
+    rotation: 0
+    state: enabled
+- name: sum_20ms
+  id: blocks_integrate_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    decim: rate_wide//50000
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: float
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1020
+    - 430
+    rotation: 0
+    state: enabled
+- name: wide_iq
+  id: blocks_file_sink
+  parameters:
+    affinity: ''
+    alias: ''
+    append: 'False'
+    comment: ''
+    file: fm_lab.path('wide.c64')
+    type: complex
+    unbuffered: 'False'
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 550
+    - 245
+    rotation: 0
+    state: enabled
+- name: wide_power
+  id: blocks_file_sink
+  parameters:
+    affinity: ''
+    alias: ''
+    append: 'False'
+    comment: ''
+    file: fm_lab.path('wide_power.f32')
+    type: float
+    unbuffered: 'False'
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1456
+    - 416.0
+    rotation: 0
+    state: enabled
+connections:
+- - average_20ms
+  - '0'
+  - wide_power
+  - '0'
+- - instantaneous_power
+  - '0'
+  - sum_1000
+  - '0'
+- - iq_signed_bytes
+  - '0'
+  - instantaneous_power
+  - '0'
+- - iq_signed_bytes
+  - '0'
+  - wide_iq
+  - '0'
+- - sigmf_data
+  - '0'
+  - iq_signed_bytes
+  - '0'
+- - sum_1000
+  - '0'
+  - sum_20ms
+  - '0'
+- - sum_20ms
+  - '0'
+  - average_20ms
+  - '0'
+metadata:
+  file_format: 1
+  grc_version: 3.10.12.0

@@ -1,0 +1,62 @@
+options:
+  parameters:
+    id: fm06_reporting_evidence
+    title: 06 Reporting and evidence
+    author: ''
+    copyright: ''
+    description: JSON report, SigMF clips, and SHA-256 manifest. No external notifications.
+    generate_options: no_gui
+    output_language: python
+    gen_linking: dynamic
+    thread_safe_setters: ''
+    run_options: run
+    catch_exceptions: 'True'
+    run_command: '{python} -u {filename}'
+    hier_block_src_path: '.:'
+  states:
+    coordinate:
+    - 16
+    - 16
+    rotation: 0
+    state: enabled
+blocks:
+- name: lab_imports
+  id: import
+  parameters:
+    imports: import fm_lab
+  states:
+    coordinate:
+    - 340
+    - 16
+    rotation: 0
+    state: enabled
+- name: ndjson_input
+  id: blocks_file_source
+  parameters:
+    file: fm_lab.path('decisions.ndjson')
+    type: byte
+    repeat: 'False'
+  states:
+    coordinate:
+    - 16
+    - 155
+    rotation: 0
+    state: enabled
+- name: process_records
+  id: epy_block
+  parameters:
+    _source_code: "import fm_blocks\n\n\nclass blk(fm_blocks.Archive):\n    def __init__(self):\n    \
+      \    super().__init__()\n"
+  states:
+    coordinate:
+    - 345
+    - 155
+    rotation: 0
+    state: enabled
+connections:
+- - ndjson_input
+  - '0'
+  - process_records
+  - '0'
+metadata:
+  file_format: 1

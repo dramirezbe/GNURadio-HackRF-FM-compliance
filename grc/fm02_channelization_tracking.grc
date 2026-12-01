@@ -1,0 +1,346 @@
+options:
+  parameters:
+    id: fm02_channelization_tracking
+    title: 02 Channelization and tracking
+    author: ''
+    copyright: ''
+    description: FIR DDCs, a startup guard, and causal NCO tracking for the main channel.
+    generate_options: no_gui
+    output_language: python
+    gen_linking: dynamic
+    thread_safe_setters: ''
+    run_options: run
+    catch_exceptions: 'True'
+    run_command: '{python} -u {filename}'
+    hier_block_src_path: '.:'
+  states:
+    coordinate:
+    - 16
+    - 16
+    rotation: 0
+    state: enabled
+blocks:
+- name: lab_imports
+  id: import
+  parameters:
+    imports: 'import fm_lab
+
+      from gnuradio.fft import window'
+  states:
+    coordinate:
+    - 340
+    - 16
+    rotation: 0
+    state: enabled
+- name: cfg
+  id: variable
+  parameters:
+    value: fm_lab.config()
+  states:
+    coordinate:
+    - 16
+    - 120
+    rotation: 0
+    state: enabled
+- name: rate_wide
+  id: variable
+  parameters:
+    value: cfg['sample_rate']
+  states:
+    coordinate:
+    - 240
+    - 120
+    rotation: 0
+    state: enabled
+- name: decim
+  id: variable
+  parameters:
+    value: rate_wide//fm_lab.CHANNEL_RATE
+  states:
+    coordinate:
+    - 470
+    - 120
+    rotation: 0
+    state: enabled
+- name: ddc_taps
+  id: variable
+  parameters:
+    value: firdes.low_pass_2(1.0, rate_wide, 115e3, 30e3, 60, window.WIN_KAISER)
+  states:
+    coordinate:
+    - 760
+    - 120
+    rotation: 0
+    state: enabled
+- name: iq_image
+  id: variable
+  parameters:
+    value: fm_lab.iq_coeff(complex(cfg['iq_image_real'], cfg['iq_image_imag']))
+  states:
+    coordinate:
+    - 1060
+    - 95
+    rotation: 0
+    state: enabled
+- name: iq_scale
+  id: variable
+  parameters:
+    value: 1.0/(1.0-abs(iq_image)**2)
+  states:
+    coordinate:
+    - 1370
+    - 95
+    rotation: 0
+    state: enabled
+- name: wide_input
+  id: blocks_file_source
+  parameters:
+    file: fm_lab.path('wide.c64')
+    type: complex
+    repeat: 'False'
+  states:
+    coordinate:
+    - 16
+    - 245
+    rotation: 0
+    state: enabled
+- name: remove_dc_spike
+  id: blocks_correctiq
+  parameters:
+    comment: Remove DC Spike estimates and subtracts the I/Q bias near DC.
+  states:
+    coordinate:
+    - 280
+    - 400
+    rotation: 0
+    state: enabled
+- name: dc_bypass
+  id: blocks_selector
+  parameters:
+    type: complex
+    num_outputs: '1'
+    input_index: int(cfg['remove_dc'])
+    showports: 'False'
+  states:
+    coordinate:
+    - 505
+    - 245
+    rotation: 0
+    state: enabled
+- name: direct_iq
+  id: blocks_multiply_const_xx
+  parameters:
+    type: complex
+    const: iq_scale
+  states:
+    coordinate:
+    - 740
+    - 245
+    rotation: 0
+    state: enabled
+- name: make_image
+  id: blocks_conjugate_cc
+  parameters: {}
+  states:
+    coordinate:
+    - 740
+    - 433
+    rotation: 0
+    state: enabled
+- name: weight_image
+  id: blocks_multiply_const_xx
+  parameters:
+    type: complex
+    const: -iq_image*iq_scale
+  states:
+    coordinate:
+    - 980
+    - 433
+    rotation: 0
+    state: enabled
+- name: iq_image_cancelled
+  id: blocks_add_xx
+  parameters:
+    type: complex
+  states:
+    coordinate:
+    - 1215
+    - 245
+    rotation: 0
+    state: enabled
+- name: main_ddc
+  id: freq_xlating_fir_filter_xxx
+  parameters:
+    type: ccf
+    decim: decim
+    taps: ddc_taps
+    samp_rate: rate_wide
+    center_freq: cfg['station_hz']-cfg['center_hz']
+  states:
+    coordinate:
+    - 1445
+    - 245
+    rotation: 0
+    state: enabled
+- name: main_guard
+  id: blocks_skiphead
+  parameters:
+    type: complex
+    num_items: fm_lab.GUARD
+  states:
+    coordinate:
+    - 1715
+    - 245
+    rotation: 0
+    state: enabled
+- name: channel_windows
+  id: blocks_stream_to_vector
+  parameters:
+    type: complex
+    num_items: fm_lab.WINDOW
+  states:
+    coordinate:
+    - 1945
+    - 245
+    rotation: 0
+    state: enabled
+- name: track_windows
+  id: epy_block
+  parameters:
+    _source_code: "import fm_blocks\n\n\nclass blk(fm_blocks.Track):\n    def __init__(self):\n      \
+      \  super().__init__()\n"
+  states:
+    coordinate:
+    - 2165
+    - 245
+    rotation: 0
+    state: enabled
+- name: unwrap_iq
+  id: blocks_vector_to_stream
+  parameters:
+    type: complex
+    num_items: fm_lab.WINDOW
+  states:
+    coordinate:
+    - 2405
+    - 245
+    rotation: 0
+    state: enabled
+- name: channel_output
+  id: blocks_file_sink
+  parameters:
+    file: fm_lab.path('channel.c64')
+    type: complex
+  states:
+    coordinate:
+    - 2625
+    - 245
+    rotation: 0
+    state: enabled
+- name: adjacent_ddc
+  id: freq_xlating_fir_filter_xxx
+  parameters:
+    type: ccf
+    decim: decim
+    taps: ddc_taps
+    samp_rate: rate_wide
+    center_freq: cfg['adjacent_hz']-cfg['center_hz']
+  states:
+    coordinate:
+    - 1445
+    - 570
+    rotation: 0
+    state: enabled
+- name: adjacent_guard
+  id: blocks_skiphead
+  parameters:
+    type: complex
+    num_items: fm_lab.GUARD
+  states:
+    coordinate:
+    - 1715
+    - 570
+    rotation: 0
+    state: enabled
+- name: adjacent_output
+  id: blocks_file_sink
+  parameters:
+    file: fm_lab.path('adjacent.c64')
+    type: complex
+  states:
+    coordinate:
+    - 1945
+    - 570
+    rotation: 0
+    state: enabled
+connections:
+- - wide_input
+  - '0'
+  - dc_bypass
+  - '0'
+- - wide_input
+  - '0'
+  - remove_dc_spike
+  - '0'
+- - remove_dc_spike
+  - '0'
+  - dc_bypass
+  - '1'
+- - dc_bypass
+  - '0'
+  - direct_iq
+  - '0'
+- - direct_iq
+  - '0'
+  - iq_image_cancelled
+  - '0'
+- - dc_bypass
+  - '0'
+  - make_image
+  - '0'
+- - make_image
+  - '0'
+  - weight_image
+  - '0'
+- - weight_image
+  - '0'
+  - iq_image_cancelled
+  - '1'
+- - iq_image_cancelled
+  - '0'
+  - main_ddc
+  - '0'
+- - main_ddc
+  - '0'
+  - main_guard
+  - '0'
+- - main_guard
+  - '0'
+  - channel_windows
+  - '0'
+- - channel_windows
+  - '0'
+  - track_windows
+  - '0'
+- - track_windows
+  - '0'
+  - unwrap_iq
+  - '0'
+- - unwrap_iq
+  - '0'
+  - channel_output
+  - '0'
+- - iq_image_cancelled
+  - '0'
+  - adjacent_ddc
+  - '0'
+- - adjacent_ddc
+  - '0'
+  - adjacent_guard
+  - '0'
+- - adjacent_guard
+  - '0'
+  - adjacent_output
+  - '0'
+metadata:
+  file_format: 1
