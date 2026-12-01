@@ -46,7 +46,7 @@ Only `peak_hz` drives the rule. The other measurands are recorded for diagnosis.
 | Fragmented batch records | **File Source (byte)** reads NDJSON. The Python block reconstructs lines across scheduler chunks, rejects a truncated final line, and writes `decisions.ndjson`. |
 | Repeated notifications | `raise` and `clear` appear only on state changes. IDs include the session ID, rule ID, trigger window, and action. Continuous mode prints transitions locally and preserves the IQ payload for stage 06. |
 
-The thresholds were chosen for the synthetic fixture, not taken from a broadcast standard. There are no external notifications, legal rule imports, or automatic incident escalation. [Earlier rule design notes](../../rule_evaluation_alerting_issues.md)
+The thresholds were chosen for the synthetic fixture, not taken from a broadcast standard. There are no external notifications, legal rule imports, or automatic incident escalation.
 
 ## Open in GNU Radio Companion
 

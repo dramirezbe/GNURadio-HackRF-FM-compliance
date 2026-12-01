@@ -6,7 +6,7 @@
 
 ## Run one source mode
 
-Run one of these commands from `pipeline-fm/`.
+Run one of these commands from the repository root.
 
 ```bash
 /usr/bin/python3 fm_pipeline.py --synth
@@ -48,7 +48,7 @@ Without a prepared profile, F6 generates and replays the synthetic fixture. The 
 
 ## Build and verify
 
-[ZIP of the 15 flowgraphs compiled to Python](../dist/compiled-python.zip). It contains seven batch graphs, seven independent continuous graphs, and the direct `grcc` output for the unified graph, plus the standalone program and editable final GRC. It does not contain recordings.
+The build command below writes `dist/compiled-python.zip`, a local ZIP of the 15 flowgraphs compiled to Python. It contains seven batch graphs, seven independent continuous graphs, and the direct `grcc` output for the unified graph, plus the standalone program and editable final GRC. It does not contain recordings.
 
 ```bash
 /usr/bin/python3 tools/build_full.py --all
