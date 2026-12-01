@@ -1,7 +1,8 @@
 ## Repository layout
 
-- `flows/<name>/`: one GNU Radio flow per folder. The current flow is `flows/fm-deviation/`
-  ([README](flows/fm-deviation/README.md)). Inside a flow folder:
+- `flows/<name>/`: one GNU Radio flow per folder: `flows/fm-deviation/`
+  ([README](flows/fm-deviation/README.md)) and `flows/fm-occupancy/`
+  ([README](flows/fm-occupancy/README.md)). Inside a flow folder:
   - flow root: runtime Python modules and the single-file executable.
   - `grc/` and `grc/live/`: batch, unified and continuous-mode flowgraphs.
   - `tools/`: launchers, graph builders and verification scripts.
@@ -24,7 +25,9 @@
 - Put shared reference material in `articles/`, and change plans in `odd/<subsystem>/<module>/`.
 - Generated outputs (`runs/`, `dist/`, generated `grc/*.py`, `__pycache__/`, `.atl/`, `lancedb/`)
   are never committed.
-- Make lasting graph edits in the builders under `tools/` (for example `build_grc.py`,
+- In `flows/fm-occupancy/` the `.grc` graphs are the source of truth: all flow code is embedded in them and
+  the Python is only what `grcc` generates (never committed). In `flows/fm-deviation/`, make lasting graph
+  edits in the builders under `tools/` (for example `build_grc.py`,
   `build_live_grc.py`, `build_full.py`), then regenerate. The flow README states this.
 
 <!-- BEGIN dramirezbe-template -->
