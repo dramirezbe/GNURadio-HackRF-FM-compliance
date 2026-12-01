@@ -37,7 +37,7 @@ Solid arrows show the main continuous flow. The dashed arrow shows the IQ side p
 
 ## Run the complete pipeline
 
-From the repository root, run the command for your input.
+From `flows/fm-deviation/`, run the command for your input.
 
 ```bash
 /usr/bin/python3 fm_pipeline.py --synth
@@ -53,7 +53,7 @@ The Qt panel shows a before/after wideband spectrum, the selected channel spectr
 
 ## Reproduce a batch run
 
-The batch graphs save intermediate files so you can inspect each stage independently. Run the following commands from the repository root.
+The batch graphs save intermediate files so you can inspect each stage independently. Run the following commands from `flows/fm-deviation/`.
 
 ```bash
 /usr/bin/python3 tools/run_pipeline.py --work runs/demo prepare synthetic

@@ -6,7 +6,7 @@ The continuous flowgraphs keep samples in memory. Each graph in `grc/live/` cont
 
 ## Replay the HackRF database recording
 
-Run this command from the repository root.
+Run this command from `flows/fm-deviation/`.
 
 ```bash
 ./tools/live.py --source dataset --capture 01 --stage 6

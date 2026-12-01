@@ -6,7 +6,7 @@
 
 ## Run one source mode
 
-Run one of these commands from the repository root.
+Run one of these commands from `flows/fm-deviation/`.
 
 ```bash
 /usr/bin/python3 fm_pipeline.py --synth
