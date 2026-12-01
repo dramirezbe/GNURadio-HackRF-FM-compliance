@@ -4,3 +4,7 @@ grc/*.py
 grc/live/*.py
 
 dist/
+
+# Local Code Agent
+.atl/
+lancedb/
