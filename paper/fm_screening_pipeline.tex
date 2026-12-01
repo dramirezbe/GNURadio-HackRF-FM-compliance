@@ -1,0 +1,478 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\pdfmapfile{+lm.map} % register Latin Modern outlines explicitly
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\renewcommand{\arraystretch}{1.2}
+\captionsetup{font=small,labelfont=bf}
+\newcommand{\gnublocks}[1]{\par\medskip\noindent\textbf{GNU Radio blocks:} #1.\par}
+
+\title{A Six-Stage Software-Defined Radio Pipeline for\\
+FM Broadcast Screening: Description of the Current Implementation}
+\author{}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+This document describes a laboratory pipeline, built on the GNU Radio dataflow
+framework and the HackRF~One receiver, that follows one selected FM broadcast
+station from raw complex baseband samples to a local report with evidence
+excerpts. The pipeline is organised in six stages: wideband acquisition,
+channelisation and tracking, per-channel demodulation, measurand estimation, rule
+evaluation and alerting, and reporting with evidence archiving. We present the
+signal model, processing parameters, decision logic and verification evidence of
+the implementation. We then position it against a reference architecture for FM
+monitoring~\cite{baseline} and discuss its execution model in the light of
+research on pipelined and replicated task chains for software-defined
+radio~\cite{dsel,otac}. The outputs are uncalibrated and exploratory: they do not
+establish regulatory compliance or non-compliance.
+\end{abstract}
+
+\section{Introduction and scope}
+
+Software-defined radio (SDR) moves signal processing from dedicated hardware to
+programmable processors, which offers flexibility and shorter development cycles
+at the price of having to organise the computation so that it meets real-time
+requirements~\cite{dsel,otac}. FM broadcast monitoring is a natural application:
+a single wideband front end observes several channels, and software turns the
+samples into measurements, alerts and reviewable evidence~\cite{baseline}.
+
+The reference architecture~\cite{baseline} limits its scope to screening and
+technical support to compliance assessment, and decomposes a monitoring node into
+a six-stage processing chain. The implementation described here follows that
+decomposition. It is deliberately narrower in three respects:
+
+\begin{itemize}
+  \item it processes \emph{one} station chosen by the operator, without
+        discovering or identifying stations;
+  \item it applies \emph{one} alert rule, on peak frequency deviation;
+  \item it works with relative digital quantities only, with no calibration to a
+        physical reference plane.
+\end{itemize}
+
+Every result is therefore marked as simulated and as not eligible for any legal
+decision.
+
+\section{Architecture overview}
+
+Figure~\ref{fig:pipeline} shows the data flow. The pipeline accepts exactly one
+of three sources: a deterministic synthetic signal, a recorded wideband capture
+described with SigMF metadata, or a live HackRF~One. All subsequent stages are
+common to the three sources.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  stage/.style={draw, rounded corners, thick, align=center,
+                text width=6.6cm, minimum height=9mm, font=\small},
+  flow/.style={-{Latex[length=2.4mm]}, thick},
+  lbl/.style={font=\footnotesize, right=2mm}
+]
+  \node[stage] (s1) {1. Wideband acquisition and conditioning};
+  \node[stage, below=8mm of s1] (s2) {2. Channelisation and tracking};
+  \node[stage, below=8mm of s2] (s3) {3. Per-channel demodulation};
+  \node[stage, below=8mm of s3] (s4) {4. Measurand estimation};
+  \node[stage, below=8mm of s4] (s5) {5. Rule evaluation and alerting};
+  \node[stage, below=8mm of s5] (s6) {6. Reporting and evidence archiving};
+
+  \draw[flow] (s1) -- node[lbl] {conditioned wideband IQ} (s2);
+  \draw[flow] (s2) -- node[lbl] {channel IQ at 400\,kS/s} (s3);
+  \draw[flow] (s3) -- node[lbl] {FM multiplex in Hz} (s4);
+  \draw[flow] (s4) -- node[lbl] {20\,ms records with quality state} (s5);
+  \draw[flow] (s5) -- node[lbl] {decisions and transitions} (s6);
+  \draw[flow, dashed] (s2.west) -- ++(-1.0,0) |-
+        node[pos=0.25, left, font=\footnotesize, align=right]
+        {aligned IQ\\(power and\\evidence)} (s4.west);
+\end{tikzpicture}
+\caption{The six implemented stages. The dashed path bypasses demodulation so
+that power estimation and evidence use the same samples as the measurement.}
+\label{fig:pipeline}
+\end{figure}
+
+Two execution variants share the same processing definitions. The \emph{batch}
+variant processes a finite capture and stores intermediate products, so that each
+stage can be inspected and repeated on its own. The \emph{continuous} variant
+keeps samples in memory, carries aligned data between the later stages as
+messages, and displays spectra, waveforms and peak deviation while running.
+
+\section{Stage 1: Wideband acquisition and conditioning}
+
+\subsection{Sources}
+
+\begin{table}[ht]
+\centering
+\caption{Input sources.}
+\begin{tabularx}{\textwidth}{@{}lY@{}}
+\toprule
+Source & Characteristics \\
+\midrule
+Synthetic & 2\,MS/s, 8-bit quantised. Frequency-modulated test station with a
+1\,kHz tone whose deviation steps between 28 and 69\,kHz, a 19\,kHz pilot, a
+57\,kHz test tone, an adjacent emission, noise, a DC offset, a slow frequency
+drift and a short signal dropout. The ground truth is known. \\
+Recording & Signed 8-bit complex samples with SigMF metadata, replayed at the
+recorded rate (the reference capture uses 20\,MS/s centred at 98\,MHz). Format,
+length and integrity digest are checked before use. \\
+HackRF One & Receive only, 8\,MS/s, 5\,MHz analogue bandwidth, RF amplifier off,
+fixed gains of 32\,dB (LNA) and 30\,dB (baseband). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Integer samples are normalised as $x = (I + jQ)/128$. The selected station must
+lie at least 150\,kHz from the tuned centre, to stay clear of the receiver DC
+artefact, and entirely inside the configured usable sub-band.
+
+\subsection{Conditioning}
+
+A first-order recursive estimator removes the complex DC component,
+\begin{equation}
+  m[n] = (1-\alpha)\,m[n-1] + \alpha\, r[n], \qquad z[n] = r[n]-m[n],
+\end{equation}
+with $\alpha \approx 10^{-5}$, giving a notch width of roughly
+$\alpha F_s/2\pi$. In-phase/quadrature imbalance is modelled as
+$z = a\,x + b\,x^{*}$ and compensated with a single complex coefficient
+$\kappa = b/a^{*}$:
+\begin{equation}
+  y[n] = \frac{z[n]-\kappa\, z^{*}[n]}{1-|\kappa|^{2}} .
+\end{equation}
+The coefficient defaults to zero. It can be estimated from a capture containing an
+isolated reference tone, as the ratio between the mirror component and the
+conjugate of the desired component. A single coefficient does not correct
+frequency-dependent imbalance, and no conditioning step recovers a saturated
+converter.
+
+The stage also reports the wideband digital power over 20\,ms blocks. In batch
+operation the raw capture is preserved unmodified, conditioning is applied when it
+is read by the next stage, and summary indicators (DC level, non-finite values and
+fraction of samples near full scale) are recorded. Dropped samples, hardware
+timestamps and calibration are not measured.
+
+\gnublocks{Soapy HackRF Source, File Source, IChar To Complex, Throttle, Head,
+Correct IQ, Selector, Conjugate, Multiply Const, Add, Complex to Mag$^2$,
+Integrate, File Sink, QT GUI Frequency Sink, QT GUI Time Sink}
+
+\section{Stage 2: Channelisation and tracking}
+
+The station is translated to baseband and isolated:
+\begin{equation}
+  u[n] = x[n]\, e^{-j2\pi (f_{\mathrm{s}}-f_{\mathrm{c}})n/F_s},
+  \qquad v[m] = (h * u)[mD],
+\end{equation}
+where $f_{\mathrm{s}}$ is the station frequency, $f_{\mathrm{c}}$ the tuned
+centre, $h$ a low-pass filter with 115\,kHz cut-off and 30\,kHz transition, and
+$D$ a decimation factor that yields a channel rate $F_{\mathrm{ch}}=400$\,kS/s
+for every source. The batch variant does this in a single filtering step with a
+60\,dB design attenuation, and also extracts an adjacent comparison channel. The
+continuous variant uses two steps, first reducing to 2\,MS/s and then decimating
+by five, and processes only the selected channel.
+
+A tracking loop removes a small apparent frequency offset on windows of
+$N=8000$ samples (20\,ms):
+\begin{align}
+  \hat f[k] &\approx \frac{F_{\mathrm{ch}}}{2\pi}\,
+      \operatorname{mean}_{m\in k} \arg\!\big(v[m]\,v^{*}[m-1]\big), \\
+  c[k+1] &= c[k] + \operatorname{clip}\!\big(0.25\,(\hat f[k]-c[k]),\,
+      -100\,\text{Hz},\, +100\,\text{Hz}\big).
+\end{align}
+Window $k$ is corrected with the previous estimate $c[k]$ by a numerically
+controlled oscillator with continuous phase. The correction is held when the
+window contains invalid values, its mean digital power is below $10^{-4}$, or
+$|\hat f[k]|>2.5$\,kHz; the continuous variant also holds it at start-up and at
+replay boundaries. The estimate mixes transmitter error, receiver error,
+modulation and interference, so it is \emph{not} a carrier-frequency measurement.
+
+\gnublocks{Frequency Xlating FIR Filter, Low Pass Filter, Skip Head, Stream to
+Vector, Embedded Python Block, Vector to Stream, File Source, File Sink, QT GUI
+Frequency Sink}
+
+\section{Stage 3: Per-channel demodulation}
+
+A quadrature discriminator recovers the FM multiplex (MPX) directly in hertz:
+\begin{equation}
+  \mathrm{mpx}[n] = \frac{F_{\mathrm{ch}}}{2\pi}\,
+  \arg\!\big(y[n]\,y^{*}[n-1]\big),
+  \qquad P[n] = |y[n]|^{2},
+\end{equation}
+where $y$ is the tracked channel signal. The measurement path takes the full
+multiplex before any audio filtering, so the pilot and subcarrier regions are
+preserved. A separate monophonic branch applies a 15\,kHz low-pass filter,
+decimation to 50\,kS/s and 75\,$\mu$s de-emphasis; it is used for visualisation
+only. The batch variant additionally isolates the 54--60\,kHz region for
+inspection. Stereo decoding and RDS decoding are not implemented.
+
+\gnublocks{Quadrature Demod, Complex to Mag$^2$, Low Pass Filter, FM Deemphasis,
+Multiply Const, Band Pass Filter, File Source, File Sink, QT GUI Frequency Sink,
+QT GUI Time Sink}
+
+\section{Stage 4: Measurand estimation}
+
+Measurements are computed on aligned, non-overlapping 20\,ms windows. Each window
+receives a quality state, evaluated in the order of
+Table~\ref{tab:quality}. Invalid windows keep their position in time but report no
+modulation values.
+
+\begin{table}[ht]
+\centering
+\caption{Quality conditions that suppress modulation measurands.}
+\label{tab:quality}
+\begin{tabularx}{\textwidth}{@{}lY@{}}
+\toprule
+State & Condition \\
+\midrule
+Invalid data & Non-finite multiplex or power value, or negative power. \\
+Low power & Mean digital power below $10^{-4}$ relative to unit amplitude. \\
+Near phase wrap & Any discriminator value reaching $\pm180$\,kHz (the
+discriminator is ambiguous near $\pm200$\,kHz). \\
+Boundary or start-up & Continuous variant only: first and last window of each
+replay loop, or first two windows of a live acquisition. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+With $d[n] = \mathrm{mpx}[n]-\overline{\mathrm{mpx}}$, the estimators are:
+\begin{align}
+  P_{\mathrm{dB}} &= 10\log_{10}\max\!\big(\overline{P},\,10^{-15}\big)
+     && \text{relative channel power},\\
+  \Delta f_{\mathrm{peak}} &= \max_n |d[n]| && \text{peak deviation},\\
+  \Delta f_{99} &= \operatorname{percentile}_{99} |d[n]|
+     && \text{99th-percentile deviation},\\
+  E_{\mathrm{mpx}} &= \tfrac1N \textstyle\sum_n d[n]^{2}
+     && \text{multiplex mean square (Hz$^2$)},\\
+  A_{19} &= \tfrac{2}{N}\Big|\textstyle\sum_n d[n]\,
+     e^{-j2\pi\,19000\,n/F_{\mathrm{ch}}}\Big| && \text{pilot amplitude}.
+\end{align}
+The window mean $\overline{\mathrm{mpx}}$ is also reported. Removing it prevents a
+residual frequency offset from counting as modulation, but also removes any DC
+content of the multiplex. The quality state is neither a signal-to-noise estimate
+nor an uncertainty statement. The reference architecture requires uncertainty or
+quality characterisation for its admitted outputs~\cite{baseline}; here only the
+binary validity conditions above exist.
+
+\gnublocks{File Source, Stream to Vector, Complex to Mag$^2$, Embedded Python
+Block, QT GUI Time Sink}
+
+\section{Stage 5: Rule evaluation and alerting}
+
+A single rule detects sustained high peak deviation. It combines persistence and
+hysteresis (Table~\ref{tab:rule}), so isolated spikes do not raise an alert and
+values near one threshold do not cause chatter.
+
+\begin{table}[ht]
+\centering
+\caption{Alert rule on peak deviation.}
+\label{tab:rule}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Current state & Condition on $\Delta f_{\mathrm{peak}}$ &
+Consecutive windows & Transition \\
+\midrule
+Normal & $\geq 62$\,kHz & 3 (60\,ms) & raise \\
+Active & $\leq 55$\,kHz & 2 (40\,ms) & clear \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+An invalid window, or a gap in the window sequence, produces an
+\emph{indeterminate} decision: both counters are reset, and an active alert is not
+cleared. Duplicate or out-of-order records are rejected. Notifications occur only
+on state changes, and each receives a unique identifier. The thresholds were
+chosen to exercise the synthetic signal. They are not taken from a regulation or
+a broadcasting standard.
+
+\gnublocks{File Source, Embedded Python Block}
+
+\section{Stage 6: Reporting and evidence archiving}
+
+The last stage writes a structured local report and, for every raised alert, an
+excerpt of the \emph{tracked channel} signal in SigMF format (32-bit
+floating-point complex samples at 400\,kS/s), annotated with the triggering
+window. Up to one 20\,ms window of context is added before and after the trigger.
+For a trigger at sample $s$ in a record of $L$ samples, the batch excerpt is
+\begin{equation}
+  \big[\max(0,\,s-N),\; \min(L,\,s+2N)\big).
+\end{equation}
+
+\begin{table}[ht]
+\centering
+\caption{Archiving behaviour of the two execution variants.}
+\begin{tabularx}{\textwidth}{@{}lYY@{}}
+\toprule
+Aspect & Batch & Continuous \\
+\midrule
+Excerpts kept & All raised events of the run & At most 24 per session \\
+Context & Available neighbouring samples & Only adjacent windows of the same
+replay cycle \\
+Report & Written once, with the measurement and decision history & Refreshed
+about once per second and on transitions; keeps 100 recent transitions \\
+Consistency & Archive published as a whole only when complete, with a checksum
+list & Report replaced atomically \\
+Integrity & \multicolumn{2}{l}{Cryptographic digests of the excerpts} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The digests reveal modifications, but they are not a digital signature, a trusted
+timestamp or an immutable chain of custody. Time is expressed as sample indices of
+the processed channel, not as UTC.
+
+\gnublocks{File Source, Embedded Python Block}
+
+\section{Execution model and scheduling perspective}
+
+The implementation runs on GNU Radio, which assigns one thread to each processing
+block and leaves their placement to the operating system~\cite{dsel,otac}. This
+is simple, but throughput is then governed by the slowest block, and locality and
+thread-management overheads may limit performance~\cite{otac}.
+
+The literature offers an alternative view. A radio receiver is a chain of tasks
+that can be grouped into pipeline \emph{stages}; stages containing only stateless
+tasks can additionally be \emph{replicated} across cores~\cite{dsel,otac}. For
+task weights $w_\tau$, a stage $s$ with $r$ cores has the cost
+\begin{equation}
+  w(s,r) =
+  \begin{cases}
+    \sum_{\tau\in s} w_\tau, & \text{if $s$ contains a stateful task},\\
+    \frac{1}{r}\sum_{\tau\in s} w_\tau, & \text{if all tasks are stateless},
+  \end{cases}
+\end{equation}
+and the pipeline period is $\max_i w(s_i,r_i)$. The OTAC algorithm finds the
+schedule that maximises throughput and then minimises the number of
+cores~\cite{otac}; a domain-specific language for SDR provides the matching
+pipeline and replication mechanisms~\cite{dsel}.
+
+Table~\ref{tab:state} classifies the present processing according to this model.
+It is a design analysis only: neither that runtime nor that scheduler is part of
+the implementation, and task weights have not been profiled.
+
+\begin{table}[ht]
+\centering
+\caption{State carried by each operation, relevant to possible replication.}
+\label{tab:state}
+\begin{tabularx}{\textwidth}{@{}Ylp{5.6cm}@{}}
+\toprule
+Operation & State & Remark \\
+\midrule
+DC removal & Recursive estimate & Sequential. \\
+Imbalance correction, power & None & Replicable. \\
+Filtering and discrimination & Short sample history & Replication requires
+overlapping input blocks. \\
+Frequency tracking & Offset and phase & Sequential. \\
+Window measurements & Window index only & Replicable if indices are assigned
+beforehand. \\
+Alert rule & Counters and alert state & Sequential. \\
+Archiving & History and files & Sequential. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Verification}
+
+The evidence below was recorded during development with GNU Radio 3.10.12 on
+Linux x86-64. It was not repeated for the preparation of this document.
+
+\begin{table}[ht]
+\centering
+\caption{Recorded verification results.}
+\begin{tabularx}{\textwidth}{@{}lY@{}}
+\toprule
+Test & Observed result \\
+\midrule
+Sample conversion and power & Converted samples matched exactly; digital power
+matched an independent numerical computation. \\
+Tracking and measurement & First offset estimate within 4\,Hz of the known value;
+pilot near 3000\,Hz and 57\,kHz tone near 900\,Hz, as generated. \\
+Rule and evidence & Alert raised and later cleared on the synthetic signal; the
+24\,000-sample excerpt matched the channel record and all checksums passed. \\
+Conditioning & On a controlled tone, DC reduced by 88.9\,dB and image rejection
+improved by 52.2\,dB, with less than 0.05\,dB change in the tone. \\
+Continuous throughput & About 50 windows per second, the real-time rate, on
+synthetic and recorded input. \\
+Physical receiver & No device was connected during this test campaign; live
+reception and transfer throughput were not verified. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Relation to the reference architecture and limitations}
+
+The reference architecture states that the only required measurement outputs of
+its current baseline are \emph{calibrated received power} and \emph{FM channel
+occupancy}; deviation, among others, is a candidate quantity pending explicit
+admission~\cite{baseline}. Table~\ref{tab:gap} makes the distance explicit.
+
+\begin{table}[ht]
+\centering
+\caption{Implementation compared with the reference architecture~\cite{baseline}.}
+\label{tab:gap}
+\begin{tabularx}{\textwidth}{@{}YY@{}}
+\toprule
+Reference expectation & Current status \\
+\midrule
+Six-stage processing chain & Implemented. \\
+Calibrated received power & Relative digital power only. \\
+Channel occupancy with a validated detector & Not implemented. \\
+Wideband survey, detection and multi-channel operation & One operator-selected
+station. \\
+Peak deviation (candidate quantity) & Implemented; it drives the only alert. \\
+Screening-only disposition and suppression flags & Partial: validity states and a
+non-eligibility mark, without the full flag registry. \\
+Clipping and acquisition-integrity checks & Partial: near-full-scale indicator in
+batch operation only; no sample-loss detection. \\
+Traceable metadata and common time base & Partial: configuration and digests; no
+calibration record, site identifier or UTC reference. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Further limitations follow from the design. A wide signal or an overlapping
+neighbour can bias the deviation estimate. The peak estimator is sensitive to
+single discriminator excursions, which are only partly screened by the power and
+phase conditions. The power condition is expressed relative to digital full scale,
+so its meaning changes with receiver gain, antenna and signal level.
+
+\section{Conclusion}
+
+The implementation provides a complete and inspectable path from wideband samples
+to alerts and evidence for one FM station, with reproducible synthetic and
+recorded inputs. Its measurements are exploratory. Alignment with the reference
+screening scope would require, at least, an occupancy detector and a calibration
+procedure for received power~\cite{baseline}. Performance work could start by
+profiling the processing chain and applying the pipeline and replication model to
+the slowest operations~\cite{dsel,otac}.
+
+\begin{thebibliography}{9}
+
+\bibitem{baseline}
+\emph{SDR-Based Spectrum Monitoring System for FM Broadcast Compliance
+Assessment: System Architecture and Design Methodology}. Technical document.
+
+\bibitem{dsel}
+A.~Cassagne, R.~Tajan, O.~Aumage, C.~Leroux, D.~Barthou and C.~J\'ego,
+``A DSEL for high throughput and low latency software-defined radio on multicore
+CPUs,'' arXiv:2206.06147v2, 2022.
+
+\bibitem{otac}
+D.~Orhan, L.~Lima~Pilla, D.~Barthou, A.~Cassagne, O.~Aumage, R.~Tajan,
+C.~J\'ego and C.~Leroux, ``Optimal scheduling algorithms for software-defined
+radio pipelined and replicated task chains on multicore architectures,''
+\emph{Journal of Parallel and Distributed Computing}, 2025.
+
+\end{thebibliography}
+
+\end{document}
