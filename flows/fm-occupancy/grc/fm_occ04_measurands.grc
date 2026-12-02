@@ -1,0 +1,666 @@
+options:
+  parameters:
+    author: ''
+    catch_exceptions: 'True'
+    category: '[fm-occupancy]'
+    cmake_opt: ''
+    comment: ''
+    copyright: ''
+    description: 'FM occupancy stage 04: measurands. Input chan_power.f32 (File Source, vector of C floats) -> Embedded Python block measurands (occ_lib.measure; clipping flag from acquisition.json) -> measurands.ndjson written by the block.'
+    gen_cmake: 'On'
+    gen_linking: dynamic
+    generate_options: no_gui
+    hier_block_src_path: '.:'
+    id: fm_occ04_measurands
+    max_nouts: '0'
+    output_language: python
+    qt_qss_theme: ''
+    realtime_scheduling: ''
+    run_options: run
+    sample_rate: '32000'
+    thread_safe_setters: ''
+    title: FM occupancy 04 · measurands
+  states:
+    coordinate:
+    - 8
+    - 8
+    rotation: 0
+    state: enabled
+blocks:
+- name: note
+  id: note
+  parameters:
+    note: 'FM occupancy stage 04: measurands. Input chan_power.f32 (File Source, vector of C floats) -> Embedded Python block measurands (occ_lib.measure; clipping flag from acquisition.json) -> measurands.ndjson written by the block.'
+    comment: ''
+  states:
+    coordinate:
+    - 10
+    - 10
+    rotation: 0
+    state: enabled
+- name: cli
+  id: epy_module
+  parameters:
+    alias: ''
+    comment: ''
+    source_code: |
+      """Stage 04 command line: --work only. Reads <work>/run.json, written by stage 01, and refuses a bad profile.
+
+      The blocks add their own failures to FAILURES. GNU Radio only logs an exception raised in work() or
+      stop(), so finish(), called from a Python Snippet after the flowgraph has stopped, turns them into a
+      non-zero exit status.
+      """
+      import argparse
+      import json
+      import sys
+      from pathlib import Path
+
+      FAILURES = []
+      PROFILE_KEYS = ("center_hz", "sample_rate", "fft_size", "window_s", "span_half_hz", "dc_mask_hz",
+                      "t_on", "t_off", "n_on", "n_off", "rolling_s", "lna_db", "vga_db")
+      NOMINAL = dict(schema_version=1, source="synthetic", sample_rate=20_000_000, center_hz=98_000_000,
+                     bandwidth_hz=20_000_000, lna_db=None, vga_db=None, remove_dc=True, fft_size=8192,
+                     window_s=0.1, span_half_hz=8_000_000, dc_mask_hz=30_000, t_on=10, t_off=7, n_on=3,
+                     n_off=5, rolling_s=60, clip_limit=1e-5, work="")
+      REQUIRES = ('chan_power.f32', 'channels.json', 'acquisition.json',)
+      _RUN = {}
+
+
+      def fail(message):
+          raise SystemExit(f"error: {message}")
+
+
+      def validate(cfg):
+          if cfg.get("schema_version") != 1:
+              fail("unsupported schema_version in run.json")
+          bw = cfg.get("bandwidth_hz")
+          if not isinstance(bw, int) or isinstance(bw, bool) or bw <= 0:
+              fail(f"bandwidth_hz must be a positive integer, got {bw!r}; 0 (auto) is never used")
+          if cfg.get("sample_rate") not in (8_000_000, 20_000_000):
+              fail("sample_rate must be 8000000 or 20000000")
+          fft = cfg.get("fft_size")
+          if not isinstance(fft, int) or isinstance(fft, bool) or fft < 2 or fft & (fft - 1):
+              fail("fft_size must be a power of two")
+          missing = [key for key in PROFILE_KEYS if key not in cfg]
+          if missing:
+              fail("run.json lacks " + ", ".join(missing))
+          if not cfg["window_s"] > 0:
+              fail("window_s must be positive")
+          if cfg["t_off"] > cfg["t_on"]:
+              fail("t_off must not exceed t_on")
+          if cfg["n_on"] < 1 or cfg["n_off"] < 1 or cfg["rolling_s"] <= 0 or cfg["span_half_hz"] <= 0:
+              fail("n_on, n_off, rolling_s and span_half_hz must be positive")
+
+
+      def main(argv):
+          """Called from the Python Snippet before the blocks are built. Stores the run profile for current()."""
+          p = argparse.ArgumentParser(prog="fm_occ04_measurands", description="FM occupancy stage 04: measurands per window")
+          p.add_argument("--work", type=Path, required=True, help="run directory (holds run.json)")
+          a = p.parse_args(argv)
+          work = a.work.resolve()
+          manifest = work / "run.json"
+          if not manifest.is_file():
+              fail(f"{manifest} not found; run stage 01 first")
+          cfg = json.loads(manifest.read_text())
+          validate(cfg)
+          for name in REQUIRES:
+              if not (work / name).is_file():
+                  fail(f"{work / name} not found; run the previous stages first")
+          _RUN.clear()
+          _RUN.update(dict(cfg, work=str(work)))
+
+
+      def current():
+          """Run profile for block parameters; at GRC design time the nominal profile (no files are read)."""
+          if _RUN:
+              return dict(_RUN)
+          return dict(NOMINAL)
+
+
+      def finish():
+          """Called from the Python Snippet after the flowgraph has stopped."""
+          if FAILURES:
+              for message in FAILURES:
+                  print(f"error: {message}", file=sys.stderr)
+              sys.exit(1)
+
+
+      def channel_count():
+          """Number of channels of the span, from channels.json (File Source vector size). Nominal at design time."""
+          if not _RUN:
+              return 80
+          return len(json.loads((Path(_RUN["work"]) / "channels.json").read_text(encoding="utf-8"))["channels"])
+  states:
+    coordinate:
+    - 500
+    - 10
+    rotation: 0
+    state: enabled
+- name: occ_lib
+  id: epy_module
+  parameters:
+    alias: ''
+    comment: ''
+    source_code: |
+      """FM occupancy screening: pure logic library (uncalibrated, dBFS, screening only).
+
+      Self-contained: imports only math and numpy. No file-level side effects.
+      Definitions follow flows/fm-occupancy/docs/contracts.md.
+
+      Conventions chosen where the contract is silent (see the report):
+      - channel `index` is the raster number k, centre = first_channel_hz + k*spacing_hz.
+      - a channel's bins are those with |f_bin - f_channel| <= 100 kHz (inclusive).
+      - masked bins: |f_bin - center_hz| <= dc_mask_hz (inclusive).
+      - decisions and measurands list channels by their position in the plan; transitions
+        carry the raster index `channel`.
+      - non-finite numbers are written as JSON null, so records pass json.dumps(allow_nan=False).
+      """
+      import math
+
+      import numpy as np
+
+      DEFAULTS = {
+          "schema_version": 1,
+          "source": "synthetic",
+          "sample_rate": 20000000,
+          "center_hz": 98000000,
+          "bandwidth_hz": 20000000,
+          "lna_db": 32,
+          "vga_db": 30,
+          "remove_dc": True,
+          "fft_size": 8192,
+          "window_s": 0.1,
+          "span_half_hz": 8000000,
+          "dc_mask_hz": 30000,
+          "t_on": 10,
+          "t_off": 7,
+          "n_on": 3,
+          "n_off": 5,
+          "rolling_s": 60,
+          "clip_limit": 1e-5,
+          "run_id": None,
+          "prepared_utc": None,
+      }
+
+      CHANNEL_HALF_WIDTH_HZ = 100e3
+      FLOOR_NEAR_DB = 3.0
+      FLOOR_MIN_NEAR = 5
+
+
+      def _param(params, key):
+          """Return params[key] if given, else the contract default."""
+          if params is not None and key in params:
+              return params[key]
+          return DEFAULTS[key]
+
+
+      def frames_per_window(params=None):
+          """Frames averaged per window: round(window_s * sample_rate / fft_size), at least 1."""
+          fr = round(float(_param(params, "window_s")) * float(_param(params, "sample_rate"))
+                     / int(_param(params, "fft_size")))
+          return max(1, int(fr))
+
+
+      def window_s_actual(params=None):
+          """Real window length in seconds: frames_per_window * fft_size / sample_rate."""
+          return frames_per_window(params) * int(_param(params, "fft_size")) / float(_param(params, "sample_rate"))
+
+
+      def _marks(params):
+          """Marks carried by every output record."""
+          return {
+              "units": "dBFS",
+              "calibration": "none",
+              "screening_only": True,
+              "gain": {"lna_db": _param(params, "lna_db"), "vga_db": _param(params, "vga_db")},
+          }
+
+
+      def _json_list(values):
+          """Floats as a list, non-finite values as None (JSON null)."""
+          return [float(v) if math.isfinite(v) else None for v in values]
+
+
+      def channel_plan(center_hz, sample_rate, fft_size, span_half_hz, dc_mask_hz,
+                       first_channel_hz=87.9e6, spacing_hz=200e3):
+          """Channels of the span whose whole bin range lies inside the FFT.
+
+          Bins are FFT-shifted: bin k has frequency center_hz + (k - fft_size/2) * df.
+          Returns a list of dicts {index, freq_hz, bin_first, bin_last, bins_masked}
+          in ascending frequency. bins_masked lists the bins of the channel that lie
+          within dc_mask_hz of the tuned centre.
+          """
+          n = int(fft_size)
+          df = float(sample_rate) / n
+          freqs = center_hz + (np.arange(n) - n // 2) * df
+          eps = 1e-6 * df
+          near_dc = np.abs(freqs - center_hz) <= dc_mask_hz + eps
+          plan = []
+          k0 = int(math.floor((center_hz - span_half_hz - first_channel_hz) / spacing_hz)) - 1
+          k1 = int(math.ceil((center_hz + span_half_hz - first_channel_hz) / spacing_hz)) + 1
+          for k in range(k0, k1 + 1):
+              fc = first_channel_hz + k * spacing_hz
+              if abs(fc - center_hz) > span_half_hz + 1e-3:
+                  continue
+              # The whole +-100 kHz band must lie inside the FFT.
+              if fc - CHANNEL_HALF_WIDTH_HZ < freqs[0] - eps or fc + CHANNEL_HALF_WIDTH_HZ > freqs[-1] + eps:
+                  continue
+              inside = np.nonzero(np.abs(freqs - fc) <= CHANNEL_HALF_WIDTH_HZ + eps)[0]
+              first, last = int(inside[0]), int(inside[-1])
+              masked = [b for b in range(first, last + 1) if near_dc[b]]
+              plan.append({
+                  "index": int(k),
+                  "freq_hz": float(round(fc)),
+                  "bin_first": first,
+                  "bin_last": last,
+                  "bins_masked": masked,
+              })
+          return plan
+
+
+      def channel_power(psd_vector, plan):
+          """Linear channel powers from bin powers.
+
+          psd_vector: one window (fft_size values) or a 2-D array (windows, fft_size).
+          Sum of the unmasked bins of each channel, scaled by bins_total / bins_used.
+          Returns an array (channels,) or (windows, channels).
+          """
+          psd = np.asarray(psd_vector, dtype=float)
+          cols = []
+          for ch in plan:
+              sel = np.arange(ch["bin_first"], ch["bin_last"] + 1)
+              keep = np.ones(sel.size, dtype=bool)
+              for b in ch["bins_masked"]:
+                  keep[b - ch["bin_first"]] = False
+              used = int(keep.sum())
+              if used == 0:
+                  raise ValueError("channel %s has no unmasked bins" % ch["freq_hz"])
+              cols.append(psd[..., sel[keep]].sum(axis=-1) * (sel.size / used))
+          if not cols:
+              return np.zeros(psd.shape[:-1] + (0,))
+          return np.stack(cols, axis=-1)
+
+
+      def to_dbfs(p):
+          """10*log10(max(p, 1e-20)); scalar in, float out; array in, array out."""
+          a = np.maximum(np.asarray(p, dtype=float), 1e-20)
+          out = 10.0 * np.log10(a)
+          return float(out) if out.ndim == 0 else out
+
+
+      def noise_floor(power_dbfs):
+          """Noise floor = 10th percentile of the finite channel powers (dBFS).
+
+          Returns (floor_dbfs, reliable). reliable is True when at least 5 channels
+          lie within 3 dB of the floor. With no finite value: (nan, False).
+          """
+          v = np.asarray(power_dbfs, dtype=float).ravel()
+          v = v[np.isfinite(v)]
+          if v.size == 0:
+              return float("nan"), False
+          floor = float(np.percentile(v, 10))
+          near = int(np.count_nonzero(np.abs(v - floor) <= FLOOR_NEAR_DB))
+          return floor, near >= FLOOR_MIN_NEAR
+
+
+      def measure(window, samples_per_window, chan_power_linear, params=None, clipping=False):
+          """Measurands record for one window (power in dBFS, floor, margins).
+
+          clipping: global flag copied from acquisition.json (not computed here).
+          """
+          p_db = np.asarray(to_dbfs(np.asarray(chan_power_linear, dtype=float)), dtype=float).ravel()
+          floor, reliable = noise_floor(p_db)
+          floor_ok = math.isfinite(floor)
+          margin = p_db - floor if floor_ok else np.full(p_db.shape, float("nan"))
+          rec = {
+              "window": int(window),
+              "sample_start": int(window) * int(samples_per_window),
+              "power_dbfs": _json_list(p_db),
+              "floor_dbfs": floor if floor_ok else None,
+              "margin_db": _json_list(margin),
+              "floor_unreliable": bool((not reliable) or (not floor_ok)),
+              "clipping": bool(clipping),
+          }
+          rec.update(_marks(params))
+          return rec
+
+
+      class OccupancyRule:
+          """Per-channel occupancy with persistence (n_on, n_off) and hysteresis.
+
+          Raise: margin >= t_on for n_on consecutive counted windows.
+          Clear: margin <= t_off for n_off consecutive counted windows.
+          Margin strictly between t_off and t_on: marginal, and it breaks both streaks.
+          A window with floor_unreliable or any non-finite value is not counted: the
+          counters are not advanced and the state is kept. A gap in window numbers
+          resets the streaks. Windows must arrive in increasing order.
+          """
+
+          def __init__(self, n_channels, params=None, channel_ids=None):
+              self.n = int(n_channels)
+              # raster index reported in transitions; defaults to the position
+              self.channel_ids = list(range(self.n)) if channel_ids is None else [int(c) for c in channel_ids]
+              if len(self.channel_ids) != self.n:
+                  raise ValueError("channel_ids must have n_channels entries")
+              self.t_on = float(_param(params, "t_on"))
+              self.t_off = float(_param(params, "t_off"))
+              self.n_on = int(_param(params, "n_on"))
+              self.n_off = int(_param(params, "n_off"))
+              if self.t_off > self.t_on:
+                  raise ValueError("t_off must not exceed t_on")
+              self.rolling_windows = max(1, int(round(float(_param(params, "rolling_s"))
+                                                     / float(_param(params, "window_s")))))
+              self.params = params
+              self.occupied = [False] * self.n
+              self.on_run = [0] * self.n
+              self.off_run = [0] * self.n
+              self.last_window = None
+              self._hist_windows = []      # window numbers in the rolling interval
+              self._hist_states = []       # 0/1 array per window
+              self._hist_count = np.zeros(self.n, dtype=int)
+
+          def evaluate(self, record):
+              """Decisions record for one measurands record (windows in order)."""
+              w = int(record["window"])
+              margins = record["margin_db"]
+              if len(margins) != self.n:
+                  raise ValueError("record has %d channels, rule has %d" % (len(margins), self.n))
+              if self.last_window is not None:
+                  if w == self.last_window:
+                      raise ValueError("duplicate window %d" % w)
+                  if w < self.last_window:
+                      raise ValueError("window %d out of order (last %d)" % (w, self.last_window))
+                  if w > self.last_window + 1:
+                      self.on_run = [0] * self.n   # gap: streaks restart
+                      self.off_run = [0] * self.n
+              self.last_window = w
+
+              finite = [m is not None and math.isfinite(m) for m in margins]
+              counted = (not bool(record.get("floor_unreliable", False))) and all(finite)
+              floor = record.get("floor_dbfs")
+              if floor is not None and not math.isfinite(floor):
+                  counted = False
+
+              marginal = [False] * self.n
+              transitions = []
+              for i, m in enumerate(margins):
+                  if not finite[i]:
+                      continue
+                  m = float(m)
+                  marginal[i] = self.t_off < m < self.t_on
+                  if not counted:
+                      continue
+                  if not self.occupied[i]:
+                      self.on_run[i] = self.on_run[i] + 1 if m >= self.t_on else 0
+                      if self.on_run[i] >= self.n_on:
+                          self.occupied[i] = True
+                          self.on_run[i] = self.off_run[i] = 0
+                          transitions.append({"channel": self.channel_ids[i], "action": "raise"})
+                  else:
+                      self.off_run[i] = self.off_run[i] + 1 if m <= self.t_off else 0
+                      if self.off_run[i] >= self.n_off:
+                          self.occupied[i] = False
+                          self.on_run[i] = self.off_run[i] = 0
+                          transitions.append({"channel": self.channel_ids[i], "action": "clear"})
+
+              # Rolling occupancy: states of the windows whose number lies in (w - W, w].
+              states = np.array([1 if s else 0 for s in self.occupied], dtype=int)
+              self._hist_windows.append(w)
+              self._hist_states.append(states)
+              self._hist_count += states
+              while self._hist_windows[0] <= w - self.rolling_windows:
+                  self._hist_windows.pop(0)
+                  self._hist_count -= self._hist_states.pop(0)
+              fraction = self._hist_count / len(self._hist_windows)
+
+              rec = {
+                  "window": w,
+                  "state": ["occupied" if s else "absent" for s in self.occupied],
+                  "marginal": marginal,
+                  "transitions": transitions,
+                  "occupancy_fraction": [float(x) for x in fraction],
+                  "floor_unreliable": not counted,
+              }
+              rec.update(_marks(self.params))
+              return rec
+
+
+      def summarize(decisions, measurands, plan, params=None):
+          """Report dict from decisions and measurands (same windows, same order)."""
+          decisions = list(decisions)
+          measurands = list(measurands)
+          pos = {ch["index"]: i for i, ch in enumerate(plan)}   # raster index -> position
+          if [d["window"] for d in decisions] != [m["window"] for m in measurands]:
+              raise ValueError("decisions and measurands cover different windows")
+          n_ch = len(plan)
+          n = len(decisions)
+          occ = [0] * n_ch
+          raises = [0] * n_ch
+          clears = [0] * n_ch
+          transitions = []
+          for d in decisions:
+              if len(d["state"]) != n_ch:
+                  raise ValueError("decision has %d channels, plan has %d" % (len(d["state"]), n_ch))
+              for i, s in enumerate(d["state"]):
+                  if s == "occupied":
+                      occ[i] += 1
+              for t in d["transitions"]:
+                  i = pos[t["channel"]]
+                  (raises if t["action"] == "raise" else clears)[i] += 1
+                  transitions.append({"window": d["window"], "channel": t["channel"],
+                                      "freq_hz": plan[i]["freq_hz"], "action": t["action"]})
+          sums = [0.0] * n_ch
+          counts = [0] * n_ch
+          for m in measurands:
+              for i, p in enumerate(m["power_dbfs"]):
+                  if p is not None:
+                      sums[i] += p
+                      counts[i] += 1
+          channels = []
+          for i, ch in enumerate(plan):
+              channels.append({
+                  "index": ch["index"],
+                  "freq_hz": ch["freq_hz"],
+                  "occupancy_fraction": occ[i] / n if n else None,
+                  "occupied_windows": occ[i],
+                  "mean_power_dbfs": sums[i] / counts[i] if counts[i] else None,
+                  "raise_count": raises[i],
+                  "clear_count": clears[i],
+              })
+          report = {
+              "windows": n,
+              "window_first": decisions[0]["window"] if n else None,
+              "window_last": decisions[-1]["window"] if n else None,
+              "windows_floor_unreliable": sum(1 for d in decisions if d["floor_unreliable"]),
+              "channels": channels,
+              "transitions": transitions,
+              "parameters": {k: _param(params, k) for k in DEFAULTS},
+          }
+          report.update(_marks(params))
+          return report
+
+
+      def occupancy_csv(report):
+          """One CSV row per channel (text, LF line ends)."""
+          cols = ["index", "freq_hz", "occupancy_fraction", "occupied_windows", "windows",
+                  "mean_power_dbfs", "raise_count", "clear_count"]
+          lines = [",".join(cols)]
+          for ch in report["channels"]:
+              vals = [ch["index"], ch["freq_hz"], ch["occupancy_fraction"], ch["occupied_windows"],
+                      report["windows"], ch["mean_power_dbfs"], ch["raise_count"], ch["clear_count"]]
+              lines.append(",".join("" if v is None else (repr(v) if isinstance(v, float) else str(v))
+                                    for v in vals))
+          return "\n".join(lines) + "\n"
+
+
+      def choose_gain(ladder, clip_limit):
+          """Entry (lna_db, vga_db, near_full_scale_ratio) with the highest total gain
+          whose ratio is at most clip_limit; ties go to the lower ratio. None if none."""
+          best = None
+          for entry in ladder:
+              lna, vga, ratio = entry
+              if not math.isfinite(ratio) or ratio > clip_limit:
+                  continue
+              if best is None:
+                  best = entry
+                  continue
+              total, best_total = lna + vga, best[0] + best[1]
+              if total > best_total or (total == best_total and ratio < best[2]):
+                  best = entry
+          return best
+
+
+      def dc_offset(x):
+          """Complex mean of the samples."""
+          a = np.asarray(x, dtype=complex)
+          if a.size == 0:
+              raise ValueError("empty input")
+          return complex(np.mean(a))
+
+
+      def near_full_scale_ratio(x, threshold=0.99):
+          """Fraction of samples with |I| or |Q| >= threshold."""
+          a = np.asarray(x, dtype=complex)
+          if a.size == 0:
+              raise ValueError("empty input")
+          hit = (np.abs(a.real) >= threshold) | (np.abs(a.imag) >= threshold)
+          return float(np.mean(hit))
+  states:
+    coordinate:
+    - 500
+    - 150
+    rotation: 0
+    state: enabled
+- name: snip
+  id: snippet
+  parameters:
+    alias: ''
+    comment: ''
+    code: |
+      cli.main(sys.argv[1:])
+    priority: '0'
+    section: init_before_blocks
+  states:
+    coordinate:
+    - 10
+    - 150
+    rotation: 0
+    state: enabled
+- name: done
+  id: snippet
+  parameters:
+    alias: ''
+    comment: ''
+    code: |
+      cli.finish()
+    priority: '0'
+    section: main_after_stop
+  states:
+    coordinate:
+    - 10
+    - 250
+    rotation: 0
+    state: enabled
+- name: chan_source
+  id: blocks_file_source
+  parameters:
+    alias: ''
+    comment: ''
+    begin_tag: pmt.PMT_NIL
+    file: cli.current()['work'] + '/chan_power.f32'
+    length: '0'
+    offset: '0'
+    repeat: 'False'
+    type: float
+    vlen: cli.channel_count()
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    coordinate:
+    - 10
+    - 400
+    rotation: 0
+    state: enabled
+- name: measurands
+  id: epy_block
+  parameters:
+    cfg: cli.current()
+    _source_code: |
+      """Stage 04 block: measurands per window (library occ_lib.measure), one JSON line per window.
+
+      Input: linear channel powers, one vector of C values per window (chan_power.f32). The channel count and
+      the window length come from channels.json; the clipping flag from acquisition.json.
+      """
+      import json
+      from pathlib import Path
+
+      import numpy as np
+      from gnuradio import gr
+
+      NOMINAL_CHANNELS = 80  # design-time port size only; the run sets the real one
+
+
+      def _cli():
+          import fm_occ04_measurands_cli as cli
+          return cli
+
+
+      def _occ():
+          import fm_occ04_measurands_occ_lib as occ_lib
+          return occ_lib
+
+
+      class blk(gr.sync_block):
+          def __init__(self, cfg=None):
+              n_in = NOMINAL_CHANNELS
+              self.occ = None
+              self.failed = False
+              if cfg and cfg.get("work"):
+                  work = Path(cfg["work"])
+                  self.occ = _occ()
+                  chans = json.loads((work / "channels.json").read_text(encoding="utf-8"))
+                  if chans["window_s_actual"] != self.occ.window_s_actual(cfg):
+                      raise SystemExit("channels.json and run.json disagree on the window length")
+                  n_in = len(chans["channels"])
+                  self.cfg = cfg
+                  self.samples_per_window = self.occ.frames_per_window(cfg) * int(cfg["fft_size"])
+                  acq = json.loads((work / "acquisition.json").read_text(encoding="utf-8"))
+                  self.clipping = bool(acq["clipping"])
+                  self.window = 0
+                  self.out = (work / "measurands.ndjson").open("w", encoding="utf-8")
+              super().__init__("04 · measurands", in_sig=[(np.float32, n_in)], out_sig=None)
+
+          def work(self, input_items, output_items):
+              rows = input_items[0]
+              if not self.failed:
+                  try:
+                      for row in rows:
+                          rec = self.occ.measure(self.window, self.samples_per_window, row, self.cfg,
+                                                 clipping=self.clipping)
+                          self.out.write(json.dumps(rec, allow_nan=False) + "\n")
+                          self.window += 1
+                      self.out.flush()
+                  except Exception as exc:
+                      # Keep the flowgraph running to its end; cli.finish() makes the run exit with status 1.
+                      self.failed = True
+                      _cli().FAILURES.append(f"04 measurands: {exc}")
+              return len(rows)
+
+          def stop(self):
+              if self.occ is not None:
+                  self.out.close()
+              return True
+  states:
+    coordinate:
+    - 260
+    - 400
+    rotation: 0
+    state: enabled
+connections:
+- - chan_source
+  - '0'
+  - measurands
+  - '0'
+metadata:
+  file_format: 1
