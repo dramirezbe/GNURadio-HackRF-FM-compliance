@@ -39,15 +39,16 @@ Each stage is its own graph in `grc/` and can be run alone from the files of the
 
 ## Run
 
-Compile a graph, then run the generated Python. The command-line flags are defined inside the
+Create the Python environment once from the repository root with `./setup_env.sh` (see the
+[repository guide](../../README.md#python-environment)). Compile a graph, then run the generated Python. The command-line flags are defined inside the
 graph.
 
 ```bash
 # from this folder
 grcc -o generated grc/fm_occupancy_full.grc
-python3 generated/fm_occupancy_full.py --synth --work runs/demo --seconds 2
-python3 generated/fm_occupancy_full.py --database --meta /path/to/capture.sigmf-meta --work runs/db
-python3 generated/fm_occupancy_full.py --real --work runs/live
+uv run python generated/fm_occupancy_full.py --synth --work runs/demo --seconds 2
+uv run python generated/fm_occupancy_full.py --database --meta /path/to/capture.sigmf-meta --work runs/db
+uv run python generated/fm_occupancy_full.py --real --work runs/live
 ```
 
 Flags: `--real | --synth | --database` (exclusive), `--meta`, `--capture`, `--work`, `--center`,
@@ -62,11 +63,11 @@ The usable gain depends on the site: choose the highest fixed gain without clipp
 ## Check
 
 ```bash
-python3 tools/test_occ_lib.py            # unit tests of the embedded library, loaded from the .grc
-python3 tools/verify_stage01_02.py       # stages 01 and 02 against the synthetic truth
-python3 tools/verify_stage03_06.py       # stages 03 to 06, each alone and in order
-python3 tools/verify_full.py             # complete graph against the six stages
-python3 tools/verify_replay_welch.py     # replay of recording 01 against an independent Welch estimate (--meta for another recording)
+uv run python tools/test_occ_lib.py            # unit tests of the embedded library, loaded from the .grc
+uv run python tools/verify_stage01_02.py       # stages 01 and 02 against the synthetic truth
+uv run python tools/verify_stage03_06.py       # stages 03 to 06, each alone and in order
+uv run python tools/verify_full.py             # complete graph against the six stages
+uv run python tools/verify_replay_welch.py     # replay of recording 01 against an independent Welch estimate (--meta for another recording)
 ```
 
 They compile the graphs with `grcc`, run them on the synthetic source or the cached recording,

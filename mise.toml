@@ -1,0 +1,4 @@
+# For developers who use mise: inside this repository, `python` and `python3` are the ones of
+# .venv (created by ./setup_env.sh), not a mise-managed Python without GNU Radio.
+[env]
+_.python.venv = { path = ".venv" }

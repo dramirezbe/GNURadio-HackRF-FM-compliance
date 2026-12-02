@@ -9,9 +9,9 @@
 Run one of these commands from `flows/fm-deviation/`.
 
 ```bash
-/usr/bin/python3 fm_pipeline.py --synth
-/usr/bin/python3 fm_pipeline.py --database --capture 01
-/usr/bin/python3 fm_pipeline.py --real --center 98000000 --station 98500000
+uv run python fm_pipeline.py --synth
+uv run python fm_pipeline.py --database --capture 01
+uv run python fm_pipeline.py --real --center 98000000 --station 98500000
 ```
 
 | Option | Source | Requirements |
@@ -27,8 +27,8 @@ The executable includes the custom blocks. It does not need `grcc` or other proj
 Add `--edit` to prepare the chosen profile and open the graph in Companion, then press **F6**. `--real --edit` does not attempt to open the receiver before F6.
 
 ```bash
-/usr/bin/python3 fm_pipeline.py --synth --edit
-/usr/bin/python3 fm_pipeline.py --database --capture 01 --edit
+uv run python fm_pipeline.py --synth --edit
+uv run python fm_pipeline.py --database --capture 01 --edit
 ```
 
 The GRC embeds its Python block support. Open it directly without setting `PYTHONPATH` or loading `fm_pipeline.py`.
@@ -51,8 +51,8 @@ Without a prepared profile, F6 generates and replays the synthetic fixture. The 
 The build command below writes `dist/compiled-python.zip`, a local ZIP of the 15 flowgraphs compiled to Python. It contains seven batch graphs, seven independent continuous graphs, and the direct `grcc` output for the unified graph, plus the standalone program and editable final GRC. It does not contain recordings.
 
 ```bash
-/usr/bin/python3 tools/build_full.py --all
-/usr/bin/python3 tools/verify_full.py
+uv run python tools/build_full.py --all
+uv run python tools/verify_full.py
 ```
 
 GNU Radio **3.10.12.0** compiled and ran the standalone Python and, separately, the isolated GRC without `PYTHONPATH`. Cached database capture 01 ran at about 50 windows/s. With no HackRF connected, the physical path was checked for a clean diagnostic only. The driver probe runs in a separate process because a failed initialization can abort. [Verification details](verification.md)

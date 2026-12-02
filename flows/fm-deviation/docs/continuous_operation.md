@@ -65,8 +65,8 @@ Add `--edit` and press **F6** in Companion. The command without `--edit` starts 
 These tests run without an interactive display.
 
 ```bash
-/usr/bin/python3 tools/verify_live.py
-/usr/bin/python3 tools/verify_full.py
+uv run python tools/verify_live.py
+uv run python tools/verify_full.py
 ```
 
 The independent continuous suite used a manufactured 50 MiB fixture at 20 MS/s. The later unified suite also ran cached public capture 01 at about 50 windows/s. [Verification results](verification.md)
