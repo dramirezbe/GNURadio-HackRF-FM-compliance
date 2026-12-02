@@ -12,7 +12,7 @@
 
 [project]
 name = "gnuradio-hackrf-fm-compliance"
-version = "0.2.0"
+version = "0.2.1"
 description = "GNU Radio flows for FM broadcast screening with a HackRF One"
 requires-python = ">=3.10"
 dependencies = []
