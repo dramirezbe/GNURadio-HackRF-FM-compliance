@@ -105,4 +105,9 @@ The flags come from the graph itself (an Embedded Python module plus a Python Sn
 the section `init_before_blocks`), not from a separate launcher:
 
 `--real | --synth | --database` (exclusive), `--meta PATH`, `--capture N`, `--work PATH`,
-`--center HZ`, `--lna N`, `--vga N`, `--no-dc`.
+`--center HZ`, `--lna N`, `--vga N`, `--no-dc`, `--seconds S` (length of a finite run; a live
+run without it runs until stopped), `--autogain` (HackRF only: choose the highest gain without
+clipping before the run; not combinable with `--lna`/`--vga` or another source).
+
+A finite run writes its results only once every window has been decided. If it is stopped
+early (Ctrl+C or the window closed), it writes no partial results.

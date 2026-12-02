@@ -236,10 +236,10 @@ class Pipeline(unittest.TestCase):
                     off_w.append(w)
             self.assertTrue(on_w, ch["name"])
             err = np.abs(db[on_w, i] - ch["level_dbfs"])
-            ok = bool(err.max() <= 3.0)
+            ok = bool(err.max() <= 2.0)  # T6: within 2 dB of the synthetic truth
             record(f"{ch['name']} ({ch['kind']}, {ch['channel_hz'] / 1e6:.1f} MHz) on-windows, "
                    f"mean dBFS", f"{db[on_w, i].mean():.2f} (max err {err.max():.2f})",
-                   f"{ch['level_dbfs']:.1f} +-3", ok)
+                   f"{ch['level_dbfs']:.1f} +-2", ok)
             self.assertTrue(ok, f"{ch['name']} {db[on_w, i]}")
             if ch["kind"] == "tone" and off_w:
                 off_levels.append(db[off_w, i])
