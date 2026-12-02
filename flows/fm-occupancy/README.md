@@ -70,7 +70,10 @@ python3 tools/verify_replay_welch.py     # replay of recording 01 against an ind
 ```
 
 They compile the graphs with `grcc`, run them on the synthetic source or the cached recording,
-and compare with the known truth. They need a few GB free in the temporary folder.
+and compare with the known truth. They need a few GB free in the temporary folder. Run them in
+the order above. The cached recording 01 lives in `../fm-deviation/runs/inputs/` (not in git);
+in a fresh clone the checks that need it are skipped. `verify_full.py` takes about a minute.
+The live HackRF checks are manual; the plan under `odd/occupancy/` records them.
 
 ## Known limits
 

@@ -329,11 +329,15 @@ def print_table():
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Replay check against an independent Welch estimate")
-    ap.add_argument("--meta", type=Path, default=DEFAULT_META,
-                    help="SigMF .sigmf-meta of a ci8 recording (its .sigmf-data beside it)")
+    ap.add_argument("--meta", type=Path, default=None,
+                    help="SigMF .sigmf-meta of a ci8 recording (its .sigmf-data beside it); "
+                         "default: the cached recording 01, skipped if it is not present")
     args, rest = ap.parse_known_args()
-    META = args.meta.resolve()
+    META = (args.meta or DEFAULT_META).resolve()
     if not META.is_file():
+        if args.meta is None:
+            print("skipped: cached recording not present (%s); pass --meta to use another one" % META)
+            sys.exit(0)
         sys.exit("recording not found: %s" % META)
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Replay)
     result = unittest.TextTestRunner(verbosity=1).run(suite)
