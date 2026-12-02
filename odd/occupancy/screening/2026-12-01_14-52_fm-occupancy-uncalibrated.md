@@ -435,3 +435,12 @@ User decisions (2026-12-02): keep the native meter (no return to the Python mete
 do not add more machinery to the T10 check: the replay wall-slope test stays a coarse alarm
 and D2 stays a known limit. Live sample loss is the real-time criterion; the live runs above
 had none.
+
+D1 fixed (2026-12-02): the meter no longer pads with `stream_mux`. The integrate chains take
+whole chunks; `blocks.skiphead` (64-bit count) passes only the last `n % 16384` samples to a
+small Python block that measures them, and the meter adds both parts (exact counts on crafted
+ci8 data with n = 1000, 16384, 100003, 114689; recording 01 identical to the previous
+version). Live: `--real --seconds 120` (98.0 MHz, LNA 24, VGA 20) ran 2.4e9 samples in 121 s
+of wall time with 0 overflows, 1200 windows and a complete report. Limit: a finite run of the
+stage 01 graph stopped early writes no acquisition record. D5 and D8 fixed: synthetic levels
+asserted within 2 dB; `--seconds`, `--autogain` and the no-partial-results rule documented.

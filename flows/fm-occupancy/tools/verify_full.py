@@ -378,8 +378,8 @@ class Full(unittest.TestCase):
 
     # --- generated code and copies -------------------------------------------------------------
     def test_19_generated_imports(self):
-        allowed = re.compile(r"^fm_occupancy_full_(acq|channel_power|cli|measurands|meter|occ_lib|report|rule|"
-                             r"selected_source)$")
+        allowed = re.compile(r"^fm_occupancy_full_(acq|channel_power|cli|measurands|meter|meter_tail|occ_lib|report|"
+                             r"rule|selected_source)$")
         bad = []
         for py in sorted(self.gen_full.glob("*.py")):
             for line in py.read_text().splitlines():
