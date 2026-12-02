@@ -260,12 +260,12 @@ Taken from the material in `articles/verification_article/`:
   window length; a noise-only capture (terminated input if a 50 Ω load is available,
   otherwise recorded as unverified) stays within the false-alarm tolerance, with a spur mask
   if needed. If no device is connected, record as unverified.
-- [ ] T13 — The verification script of the flow passes from a clean clone, with the run
+- [x] T13 — The verification script of the flow passes from a clean clone, with the run
   order documented.
-- [ ] T14 — Documentation: `flows/fm-occupancy/README.md` explains the pipeline, run commands
+- [x] T14 — Documentation: `flows/fm-occupancy/README.md` explains the pipeline, run commands
   and how to run the tests; the root `README.md` and `AGENTS.md` list the new folder; all
   relative links resolve.
-- [ ] T15 — `fm-deviation` still behaves the same: its verification results equal the recorded ones
+- [x] T15 — `fm-deviation` still behaves the same: its verification results equal the recorded ones
   (same pass/fail counts).
 
 ### Evidence and outstanding work
@@ -388,5 +388,50 @@ the measurands and rule blocks keep the records they publish in the `cli` module
 the flowgraph has stopped `cli.finish()` runs a drain that evaluates, in window order, any
 measurand the rule did not receive and hands every record to the report, which keeps one
 record per window. Live runs are unchanged. `test_02` then passed 12 of 12 times in a row,
-and all five scripts pass. Assumption: messages are lost only at the end of a run; a loss in
-the middle would be evaluated out of order by the drain.
+and all five scripts pass. A loss in the middle of a run is not recovered: `OccupancyRule.evaluate`
+refuses a window out of order, so the drain fails the run (exit 1, no report) instead of
+writing wrong decisions.
+
+### Independent validation (2026-12-02)
+
+Sonnet subagent, high effort, no prior context, on commit `9ff5a70`. All five checks passed
+in its worktree (also `verify_replay_welch.py` on the own capture). The full graph equals the
+chained stages exactly. The Welch check imports no flow code (it shares only the definitions
+of `contracts.md`); the 0.00005 dB agreement fits float32 against float64. The native meter
+gave exact counts on crafted ci8 recordings (lengths not multiple of the chunk, values at the
+threshold, with and without `--no-dc`). The end-of-run drain gave 20 complete reports in 20
+runs, 8 of them under artificial CPU load.
+
+Verdicts: PASS for T-1, T0, T1, T2, T4, T5, T6, T8, T9, T13, T14, T15. PARTIAL for T3
+(recorded deviation), T7, T10, T11, T12.
+
+**Warning about the signal.** Several open items depend on the signal at the current site, not
+on the code: the band changes from day to day, the strongest stations are few, and no
+terminated input (50 Ω load) is available. Items marked *signal-limited* below cannot be
+corrected or closed for now; they need another site, another antenna, a recording with
+strong separated stations, or a 50 Ω load.
+
+Defects and open items, most severe first:
+
+| # | Severity | Kind | Defect | Where |
+|---|---|---|---|---|
+| D1 | Medium | Code | A finite run longer than about 107 s fails at start: `cli.meter_lengths()` passes the total sample count to `blocks.stream_mux`, whose lengths are int32 (`--synth --seconds 110` → `TypeError`, exit 1). Affects `--real --seconds` > 107 s and replays above 2^31 samples. Introduced by the native meter | `fm_occ01_acquisition.grc`, `fm_occupancy_full.grc` |
+| D2 | Medium | Test | The T10 replay wall-slope test only catches gross slowness: all CPUs 0.98/1.01, two CPUs 1.01/1.15 (passes), one CPU 1.54/1.46 (caught). Repeat noise about ±0.15. The docstring says the slope cannot go below 1.0; 0.98 was measured | `tools/verify_full.py` test_22 |
+| D3 | Low-medium | Code | No `out_of_span` / excluded-channel flag (T7). At centre 98.0 MHz the ±8 MHz span includes 90.1, 90.3, 105.7, 105.9 MHz, outside the ±7.5 MHz of the 15 MHz analogue filter; their roll-off can lower the 10th-percentile floor. Effect not measured | `occ_lib.measure`, channel plan |
+| D4 | Low | Code | A live run stopped with Ctrl+C skips the drain (no expected count), so a last decision lost at stop would leave no report. Not observed in 12 simulated stops | `fm_occupancy_full.grc` (rule drain) |
+| D5 | Low | Test | Synthetic channel levels are asserted at ±3 dB where T6 says ±2 dB | `tools/verify_stage03_06.py` |
+| D6 | Low | Code | The 8 MS/s mode named in the plan has no command-line flag (only via replay metadata) | `cli` module |
+| D7 | Low | Code | Two `choose_gain` functions break ties differently; `--autogain` uses the `cli` one, which is not unit-tested | `occ_lib`, `cli` |
+| D8 | Low | Docs | `contracts.md` command line omits `--seconds` and `--autogain`; an interrupted finite run writes no partial results (undocumented) | `docs/contracts.md` |
+| D9 | Low | Code | Power of the native meter differs up to 0.0004 dB from float64 at about -8 dBFS (float32 sums in `integrate_ff`); the "3e-6 dB" above holds only for low levels. Irrelevant at ±2 dB | meter chain |
+| S1 | — | *Signal-limited* | T11 occupied side: recording 01 has no channel more than 4.5 dB above the floor; the own capture has only 2 channel-windows above 10 dB. The own capture was centred at 98.0 MHz (105.7 MHz in the span), not at 105.7 MHz | T11 |
+| S2 | — | *Signal-limited* | T12: 105.7 MHz did not stand out on 2026-12-02 (-0.5 dB against its neighbours; a block at 103.7–104.7 MHz dominated) | T12 |
+| S3 | — | *Signal-limited* | T12: `floor_unreliable` was not exercised live, because the band was not dense on 2026-12-02 (it is covered by unit tests) | T12 |
+| S4 | — | *Signal-limited* | T12: noise-only capture not done (no 50 Ω load) | T12 |
+| S5 | — | Evidence | T12: per-batch processing time against the window length has no recorded number (the 0-overflow live runs imply it, but it was not measured) | T12 |
+| S6 | — | Evidence | T11: the capture gates (level, clipping, splices) are not checked by the Welch tool; the near-full-scale ratio of the own capture is 1.98e-6 (limit 1e-5) and 0 for recording 01 | T11 |
+
+User decisions (2026-12-02): keep the native meter (no return to the Python meter); fix D1;
+do not add more machinery to the T10 check: the replay wall-slope test stays a coarse alarm
+and D2 stays a known limit. Live sample loss is the real-time criterion; the live runs above
+had none.
