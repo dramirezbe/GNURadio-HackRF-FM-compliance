@@ -141,7 +141,7 @@ def reference_states(ch, margins, windows, params):
 
 def run_profile(**over):
     cfg = dict(schema_version=1, source="synthetic", sample_rate=20_000_000, center_hz=98_000_000,
-               bandwidth_hz=15_000_000, lna_db=None, vga_db=None, remove_dc=True, fft_size=FFT,
+               bandwidth_hz=20_000_000, lna_db=None, vga_db=None, remove_dc=True, fft_size=FFT,
                window_s=0.1, span_half_hz=8_000_000, dc_mask_hz=30_000, t_on=10, t_off=7, n_on=3,
                n_off=5, rolling_s=60, clip_limit=1e-5, run_id="hand-made",
                prepared_utc="2026-12-01T00:00:00+00:00")

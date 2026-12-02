@@ -615,7 +615,7 @@ class TestLibraryProperties(unittest.TestCase):
 
     def test_plain_python_defaults(self):
         self.assertEqual(L.DEFAULTS["fft_size"], 8192)
-        self.assertEqual(L.DEFAULTS["bandwidth_hz"], 15000000)
+        self.assertEqual(L.DEFAULTS["bandwidth_hz"], 20000000)
         _dumps(L.DEFAULTS)
 
 

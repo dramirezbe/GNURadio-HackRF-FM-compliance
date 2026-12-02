@@ -68,7 +68,7 @@ class Stages(unittest.TestCase):
         self.assertEqual(acq["samples"], 40_000_000)
         self.assertEqual(acq["sample_rate"], 20_000_000)
         self.assertEqual(acq["center_hz"], 98_000_000)
-        self.assertEqual(acq["bandwidth_hz"], 15_000_000)
+        self.assertEqual(acq["bandwidth_hz"], 20_000_000)
         self.assertIsNone(acq["lna_db"])
         self.assertEqual((acq["units"], acq["calibration"], acq["screening_only"]), ("dBFS", "none", True))
         self.assertFalse(acq["clipping"])

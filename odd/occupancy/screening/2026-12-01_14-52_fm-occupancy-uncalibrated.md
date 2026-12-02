@@ -444,3 +444,17 @@ version). Live: `--real --seconds 120` (98.0 MHz, LNA 24, VGA 20) ran 2.4e9 samp
 of wall time with 0 overflows, 1200 windows and a complete report. Limit: a finite run of the
 stage 01 graph stopped early writes no acquisition record. D5 and D8 fixed: synthetic levels
 asserted within 2 dB; `--seconds`, `--autogain` and the no-partial-results rule documented.
+
+D3 addressed by a user decision (2026-12-02): the analogue (baseband) filter is now 20 MHz
+instead of 15 MHz, in every graph, test and document. Evidence: back-to-back
+`hackrf_transfer` captures (98.0 MHz, LNA 24, VGA 20, 2 s each, two per filter; repeat sd
+0.06 and 0.08 dB): interior channels (within ±6 MHz) equal (-0.01 dB, sd 0.09); with 15 MHz
+the edge channels were lower by 0.5 to 1.4 dB (90.1 MHz -1.4, 105.7 MHz -0.5). Aliasing into
+the ±8.1 MHz span needs energy beyond ±11.9 MHz, which the 20 MHz filter attenuates; not
+separately measured. Live with 20 MHz: 0 overflows in 30 s and in two 10 s runs. All five
+checks pass. No out-of-span flag was added (T7 stays partial).
+
+*Signal-limited* (S7): in the afternoon of 2026-12-02 the band was unstable: two 10 s live
+runs one after the other at equal settings differed by up to 7.7 dB (sd 3.5 dB), and levels
+were about 10 dB higher than in the morning (morning repeat: max 0.29 dB). Live
+comparisons of settings were therefore not conclusive at that time.

@@ -44,7 +44,7 @@ One IQ samples. It is a prototype for screening.
 | `source` | `synthetic` | `synthetic`, `replay` or `hackrf` |
 | `sample_rate` | 20 000 000 | Samples per second (8 000 000 allowed) |
 | `center_hz` | 98 000 000 | Tuned centre. Use an **even tenth** of a MHz, so that the DC spike falls on the boundary between two channels and not inside one |
-| `bandwidth_hz` | 15 000 000 | Analogue bandwidth. **Never 0.** |
+| `bandwidth_hz` | 20 000 000 | Analogue (baseband) filter of the HackRF. **Never 0.** 20 MHz keeps the edge channels flat (15 MHz lost up to 1.4 dB there) |
 | `lna_db`, `vga_db` | 24, 20 | HackRF fixed gains (`null` for synthetic and replay). The value is site dependent: 24 and 20 is the highest tested pair without clipping at the current test site (see the gain selection step) |
 | `remove_dc` | true | Remove the DC offset |
 | `fft_size` | 8192 | FFT points |

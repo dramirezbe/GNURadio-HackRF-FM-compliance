@@ -59,7 +59,7 @@ blocks:
       PROFILE_KEYS = ("center_hz", "sample_rate", "fft_size", "window_s", "span_half_hz", "dc_mask_hz",
                       "t_on", "t_off", "n_on", "n_off", "rolling_s", "lna_db", "vga_db")
       NOMINAL = dict(schema_version=1, source="synthetic", sample_rate=20_000_000, center_hz=98_000_000,
-                     bandwidth_hz=15_000_000, lna_db=None, vga_db=None, remove_dc=True, fft_size=8192,
+                     bandwidth_hz=20_000_000, lna_db=None, vga_db=None, remove_dc=True, fft_size=8192,
                      window_s=0.1, span_half_hz=8_000_000, dc_mask_hz=30_000, t_on=10, t_off=7, n_on=3,
                      n_off=5, rolling_s=60, clip_limit=1e-5, work="")
       REQUIRES = ('measurands.ndjson', 'channels.json',)
@@ -157,7 +157,7 @@ blocks:
           "source": "synthetic",
           "sample_rate": 20000000,
           "center_hz": 98000000,
-          "bandwidth_hz": 15000000,
+          "bandwidth_hz": 20000000,
           "lna_db": 32,
           "vga_db": 30,
           "remove_dc": True,

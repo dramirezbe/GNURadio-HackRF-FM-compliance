@@ -56,7 +56,7 @@ Flags: `--real | --synth | --database` (exclusive), `--meta`, `--capture`, `--wo
 `QT_QPA_PLATFORM=offscreen`.
 
 Use an even tenth of a MHz for `--center` (the default is 98.0 MHz), so the DC spike falls between
-two channels. Set the analogue bandwidth to 15 MHz (the graphs do this and refuse 0).
+two channels. Set the analogue bandwidth to 20 MHz (the graphs do this and refuse 0); 15 MHz lowered the edge channels by up to 1.4 dB.
 The usable gain depends on the site: choose the highest fixed gain without clipping.
 
 ## Check
