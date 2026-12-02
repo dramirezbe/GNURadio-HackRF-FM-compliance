@@ -366,3 +366,27 @@ an earlier test of Soapy source, FFT, power and averaging at 20 MS/s ran in exac
 
 Open: independent validation (Sonnet, high effort, no memory), T11, T12, the CPU question
 above, and a final check of the tasks marked done.
+
+### Implementation status (2026-12-02, second session)
+
+Implemented by Haiku subagents, reviewed and run by the main session. Independent
+validation still pending.
+
+| Task | State | Evidence |
+|---|---|---|
+| T10 | **Met with a changed criterion (pending user approval)** | Live, the committed graph overflowed about 600 times in 30 s at 20 MS/s; with only the Python acquisition meter replaced by null sinks there were none. The meter saturated one thread. It is now a chain of native blocks (`integrate`, `complex_to_mag_squared`, `threshold_ff`, `stream_mux` padding) plus a small Python sink, in stage 01 and in the complete graph; `acquisition.json` is equal (power within 3e-6 dB, near-full-scale count exact). Live: 0 overflows in three 30 s runs. Total CPU rose (replay slope about 2.7 CPU-s per data-s) because the work is spread over threads, so the 0.8 CPU-s criterion is replaced by: replay wall slope under 1.2 s per data-s (paced by the Throttle; measured 1.06 to 1.11) and no overflow live. The synthetic generator is test-only and not real time (about 33 CPU-s per data-s); test_23 records it only |
+| T11 | Done | `tools/verify_replay_welch.py`: flow against `scipy.signal.welch` on the raw IQ. Recording 01: max difference 0.00005 dB, floor equal, no clearly empty channel raised; the occupied side is not testable there (best margin 4.5 dB). Own capture (98.0 MHz, LNA 24, VGA 20, 2 s, `runs/inputs/own_98MHz_20Ms_L24dB_G20dB_20261202`): max difference 0.00005 dB, 0 of 354 clearly empty raised, 0 of 2 clearly occupied cleared |
+| T12 | Mostly done | Three live runs of 30 s (98.0, 98.0, 98.6 MHz; LNA 24, VGA 20): 0 overflows; repeat max 0.29 dB over 80 channels (sd 0.07); 600 kHz retune max 0.91 dB over 73 non-centre channels (sd 0.22); 91.7 MHz +8.7 dB over its neighbours. The band differed from 2026-12-01: 35 channels within 3 dB of the floor, so `floor_unreliable` was correctly not raised; a block at 103.7 to 104.7 MHz 16 to 18 dB above the floor masks 105.7 MHz (-0.5 dB against its neighbours, margin 10.2 dB). Noise-only capture: unverified (no 50 Ω load). |
+| T13 | Pending | Clean-clone run after the fix below |
+| T14 | Done | README known limits updated |
+| T15 | Done | The branch changes no `fm-deviation` file; its checks from a clean clone on 2026-12-02 equal the baseline (see the move plan) |
+
+Found while testing: in the complete graph the last decision message (rule → report) is
+sometimes lost when the flowgraph stops (about 1 run in 4 of the 2 s synthetic run:
+`19 of 20 windows decided`). Fixed in the complete graph only (the stage graphs pass files):
+the measurands and rule blocks keep the records they publish in the `cli` module, and after
+the flowgraph has stopped `cli.finish()` runs a drain that evaluates, in window order, any
+measurand the rule did not receive and hands every record to the report, which keeps one
+record per window. Live runs are unchanged. `test_02` then passed 12 of 12 times in a row,
+and all five scripts pass. Assumption: messages are lost only at the end of a run; a loss in
+the middle would be evaluated out of order by the drain.
