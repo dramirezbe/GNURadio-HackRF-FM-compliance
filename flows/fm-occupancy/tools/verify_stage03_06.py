@@ -141,7 +141,7 @@ def reference_states(ch, margins, windows, params):
 
 def run_profile(**over):
     cfg = dict(schema_version=1, source="synthetic", sample_rate=20_000_000, center_hz=98_000_000,
-               bandwidth_hz=20_000_000, lna_db=None, vga_db=None, remove_dc=True, fft_size=FFT,
+               bandwidth_hz=20_000_000, lna_db=None, vga_db=None, amp_db=None, remove_dc=True, fft_size=FFT,
                window_s=0.1, span_half_hz=8_000_000, dc_mask_hz=30_000, t_on=10, t_off=7, n_on=3,
                n_off=5, rolling_s=60, clip_limit=1e-5, run_id="hand-made",
                prepared_utc="2026-12-01T00:00:00+00:00")
@@ -547,7 +547,7 @@ class Stages04To06Alone(unittest.TestCase):
         chans = hand_channels([11, 12, 13, 14])
         write_hand_inputs(work, run_profile(), chans)
         base = dict(floor_dbfs=-67.0, floor_unreliable=False, clipping=False, units="dBFS",
-                    calibration="none", screening_only=True, gain={"lna_db": None, "vga_db": None})
+                    calibration="none", screening_only=True, gain={"lna_db": None, "vga_db": None, "amp_db": None})
         ch0 = [12, 12, 12, 12, 0, 0, 0, 0, 0, 0]
         ch1 = [8.0] * 10                      # between the thresholds: marginal, never occupied
         ch2 = [12, 12, 0, 12, 12, 12, 12, 12, 12, 12]
@@ -607,13 +607,13 @@ class Stages04To06Alone(unittest.TestCase):
                             marginal=[False] * 4, transitions=trans,
                             occupancy_fraction=[0.0] * 4, floor_unreliable=False,
                             units="dBFS", calibration="none", screening_only=True,
-                            gain={"lna_db": None, "vga_db": None}))
+                            gain={"lna_db": None, "vga_db": None, "amp_db": None}))
         write_ndjson(work / "decisions.ndjson", dec)
         means = [-40.0, -60.0, -50.0, -45.0]
         meas = [dict(window=w, sample_start=w * SAMPLES_PER_WINDOW, power_dbfs=means,
                      floor_dbfs=-67.0, margin_db=[0.0] * 4, floor_unreliable=False, clipping=False,
                      units="dBFS", calibration="none", screening_only=True,
-                     gain={"lna_db": None, "vga_db": None}) for w in range(10)]
+                     gain={"lna_db": None, "vga_db": None, "amp_db": None}) for w in range(10)]
         write_ndjson(work / "measurands.ndjson", meas)
         r = run([sys.executable, self.gen / "fm_occ06_report.py", "--work", work])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

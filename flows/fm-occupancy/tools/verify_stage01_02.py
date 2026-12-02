@@ -70,6 +70,7 @@ class Stages(unittest.TestCase):
         self.assertEqual(acq["center_hz"], 98_000_000)
         self.assertEqual(acq["bandwidth_hz"], 20_000_000)
         self.assertIsNone(acq["lna_db"])
+        self.assertIsNone(acq["amp_db"])
         self.assertEqual((acq["units"], acq["calibration"], acq["screening_only"]), ("dBFS", "none", True))
         self.assertFalse(acq["clipping"])
         self.assertFalse(acq["gain_selected"])
@@ -115,7 +116,12 @@ class Stages(unittest.TestCase):
                   "--center", "98100000"], env=self.env)
         self.assertNotEqual(r2.returncode, 0)
         self.assertIn("different configuration", r2.stdout + r2.stderr)
+        r3 = run([sys.executable, self.gen / "fm_occ01_acquisition.py", "--synth", "--work", self.work,
+                  "--amp"], env=self.env)
+        self.assertEqual(r3.returncode, 2)
+        self.assertIn("--amp", r3.stderr)
         record("second --synth with --lna 16 in same --work", "refused (argparse)", "refused", True, "")
+        record("--synth with --amp", "refused (argparse)", "refused", True, "")
         record("second --synth with other centre in same --work", "refused (config)", "refused", True, "")
 
     def test_06_channel_powers(self):
