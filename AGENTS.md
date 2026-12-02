@@ -14,6 +14,7 @@
 - `.agents/skills/` and `.claude/skills/`: agent skills (identical copies).
 - Root `README.md`: repository guide, folder tree and index of flows.
 - Root `AGENTS.md`, `CLAUDE.md`, `VERSION`, `.gitignore`: repository instructions, version and ignore rules.
+- Root `pyproject.toml`, `uv.lock`, `setup_env.sh`, `mise.toml`: the shared Python environment (`.venv/`, ignored).
 - `.atl/` and `lancedb/`: local, ignored agent folders. Flows should not use or depend on them.
 
 ## Placement rules
@@ -22,8 +23,11 @@
   `tools/`, `docs/`, `paper/` and generated outputs. Do not add flow code at the repository root.
 - Run flow commands from the flow folder (for example `flows/fm-deviation/`), because their
   paths are relative to it.
+- Run Python with the repository environment: `./setup_env.sh` once, then `uv run python ...`. GNU Radio and its
+  stack come from the system packages; do not add them (or numpy, scipy) to `pyproject.toml`. Keep the version in
+  `pyproject.toml` equal to `VERSION`.
 - Put shared reference material in `articles/`, and change plans in `odd/<subsystem>/<module>/`.
-- Generated outputs (`runs/`, `dist/`, generated `grc/*.py`, `__pycache__/`, `.atl/`, `lancedb/`)
+- Generated outputs (`runs/`, `dist/`, generated `grc/*.py`, `__pycache__/`, `.venv/`, `.atl/`, `lancedb/`)
   are never committed.
 - In `flows/fm-occupancy/` the `.grc` graphs are the source of truth: all flow code is embedded in them and
   the Python is only what `grcc` generates (never committed). In `flows/fm-deviation/`, make lasting graph

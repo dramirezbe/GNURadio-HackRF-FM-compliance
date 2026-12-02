@@ -94,6 +94,6 @@ I8, Q8 = clip(round(128 · (I, Q)), -128, 127)
 ./tools/open_grc.py grc/fm01b_acquire_hackrf.grc
 
 # Prepare and run just stage 01 with a local recording
-/usr/bin/python3 tools/run_pipeline.py --work runs/replay prepare replay   --meta /path/to/capture.sigmf-meta --station 98500000
-/usr/bin/python3 tools/run_pipeline.py --work runs/replay step 1
+uv run python tools/run_pipeline.py --work runs/replay prepare replay   --meta /path/to/capture.sigmf-meta --station 98500000
+uv run python tools/run_pipeline.py --work runs/replay step 1
 ```

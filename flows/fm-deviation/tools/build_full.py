@@ -22,9 +22,9 @@ HEADER = '''#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Complete GNU Radio FM pipeline in one executable Python file.
 
-    /usr/bin/python3 fm_pipeline.py --synth
-    /usr/bin/python3 fm_pipeline.py --database --capture 01
-    /usr/bin/python3 fm_pipeline.py --real --center 98000000 --station 98500000
+    uv run python fm_pipeline.py --synth
+    uv run python fm_pipeline.py --database --capture 01
+    uv run python fm_pipeline.py --real --center 98000000 --station 98500000
 
 The flowgraph runs from IQ input through DC and I/Q conditioning, DDC and
 tracking, FM/MPX, windowed measures, simulated alerts, and SigMF evidence.
@@ -151,9 +151,9 @@ def build_final():
 PACKAGE_README = """FM pipeline / GNU Radio 3.10.12.0 builds
 
 Recommended single-file entry point:
-  /usr/bin/python3 fm_pipeline.py --synth
-  /usr/bin/python3 fm_pipeline.py --database --meta /path/to/capture.sigmf-meta
-  /usr/bin/python3 fm_pipeline.py --real
+  uv run python fm_pipeline.py --synth
+  uv run python fm_pipeline.py --database --meta /path/to/capture.sigmf-meta
+  uv run python fm_pipeline.py --real
 
 fm_pipeline_full.grc opens directly in GNU Radio Companion. To open it
 from the Python launcher, keep it next to fm_pipeline.py and choose a

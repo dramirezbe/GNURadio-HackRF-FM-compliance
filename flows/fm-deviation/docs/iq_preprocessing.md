@@ -54,8 +54,8 @@ To estimate a coefficient, use a **calibration capture with a known isolated ton
 Set `KAPPA` to the returned coefficient before using it on a matching receiver configuration.
 
 ```bash
-/usr/bin/python3 fm_pipeline.py --database --capture 01 --iq-image="$KAPPA" --work runs/db01-corrected
-/usr/bin/python3 fm_pipeline.py --real --center 98000000 --station 98500000 --iq-image="$KAPPA" --work runs/rx-iq
+uv run python fm_pipeline.py --database --capture 01 --iq-image="$KAPPA" --work runs/db01-corrected
+uv run python fm_pipeline.py --real --center 98000000 --station 98500000 --iq-image="$KAPPA" --work runs/rx-iq
 ```
 
 Do not treat an arbitrary broadcast capture as a calibration tone. Check the receiver, frequency, bandwidth, and gain settings before reusing a coefficient. The continuous report records the effective setting. Batch mode records it in `preprocess.json`.
@@ -63,7 +63,7 @@ Do not treat an arbitrary broadcast capture as a calibration tone. Check the rec
 ## Verify
 
 ```bash
-/usr/bin/python3 tools/verify_preprocess.py
+uv run python tools/verify_preprocess.py
 ```
 
 With a controlled `ci8` tone at 20 MS/s and a known coefficient, the tested preprocessor reduced the DC component by 88.9 dB and improved the image-to-signal ratio by 52.2 dB. The reference tone changed by less than 0.05 dB. These are fixture results, not measured performance on the public recording or physical hardware.

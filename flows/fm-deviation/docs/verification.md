@@ -23,10 +23,10 @@ An early batch replay could not accumulate all 400,000 power samples per window 
 ## Reproduce the checks
 
 ```bash
-/usr/bin/python3 tools/verify_pipeline.py
-/usr/bin/python3 tools/verify_live.py
-/usr/bin/python3 tools/verify_preprocess.py
-/usr/bin/python3 tools/verify_full.py
+uv run python tools/verify_pipeline.py
+uv run python tools/verify_live.py
+uv run python tools/verify_preprocess.py
+uv run python tools/verify_full.py
 ```
 
 The tests keep outputs in temporary directories. The standalone database test skips the original-capture check if the pair is not cached. Use the README's run commands with a dedicated `--work` directory to retain your own reports and evidence.

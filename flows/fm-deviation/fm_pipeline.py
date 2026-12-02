@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 """Complete GNU Radio FM pipeline in one executable Python file.
 
-    /usr/bin/python3 fm_pipeline.py --synth
-    /usr/bin/python3 fm_pipeline.py --database --capture 01
-    /usr/bin/python3 fm_pipeline.py --real --center 98000000 --station 98500000
+    uv run python fm_pipeline.py --synth
+    uv run python fm_pipeline.py --database --capture 01
+    uv run python fm_pipeline.py --real --center 98000000 --station 98500000
 
 The flowgraph runs from IQ input through DC and I/Q conditioning, DDC and
 tracking, FM/MPX, windowed measures, simulated alerts, and SigMF evidence.
@@ -877,24 +877,22 @@ class blk(gr.sync_block):
     from gnuradio import blocks
     from gnuradio import filter
     from gnuradio.filter import firdes
+    from gnuradio import gr
+    from gnuradio.fft import window
+    import sys
+    import signal
+    from PyQt5 import Qt
+    from argparse import ArgumentParser
+    from gnuradio.eng_arg import eng_float, intx
+    from gnuradio import eng_notation
     import fm_pipeline_full_archive_live as archive_live  # embedded python block
     import fm_pipeline_full_evaluate_live as evaluate_live  # embedded python block
     import fm_pipeline_full_full_support as full_support  # embedded python module
     import fm_pipeline_full_measure_live as measure_live  # embedded python block
     import fm_pipeline_full_selected_source as selected_source  # embedded python block
     import fm_pipeline_full_track_live as track_live  # embedded python block
-    from gnuradio.fft import window
     import sip
     import threading
-    from gnuradio import gr
-    from gnuradio.filter import firdes
-    from gnuradio.fft import window
-    import sys
-    import signal
-    from argparse import ArgumentParser
-    from gnuradio.eng_arg import eng_float, intx
-    from gnuradio import eng_notation
-
 
 
 

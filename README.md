@@ -1,6 +1,28 @@
 # GNURadio HackRF FM compliance
 
-Laboratory repository for screening FM broadcast stations with GNU Radio, using a HackRF One, SigMF recordings or synthetic signals. Each GNU Radio flow lives in its own folder under `flows/`; the current flow is [FM deviation](flows/fm-deviation/README.md).
+Laboratory repository for screening FM broadcast stations with GNU Radio, using a HackRF One, SigMF recordings or synthetic signals. Each GNU Radio flow lives in its own folder under `flows/`: [FM deviation](flows/fm-deviation/README.md) and [FM occupancy](flows/fm-occupancy/README.md).
+
+## Python environment
+
+GNU Radio, PyQt5, numpy, scipy and PyYAML come from the **system packages**, because GNU Radio is built against the
+system Python. The repository uses a virtual environment on that interpreter with access to the system packages:
+
+```bash
+./setup_env.sh        # creates or repairs .venv and checks every module and tool the flows need
+uv run python ...     # run anything with the .venv interpreter (or .venv/bin/python)
+```
+
+- Create `.venv` only with `./setup_env.sh`. A plain `uv run` or `uv sync` without it creates a `.venv` **without**
+  the system packages, where `import gnuradio` fails; running `./setup_env.sh` again repairs it.
+- Do not add numpy, scipy or GNU Radio to `pyproject.toml`: a second numpy inside `.venv` would shadow the one GNU
+  Radio was built against. Add there only what the system does not provide (`uv.lock` is committed).
+- System packages (Arch): `gnuradio`, `gnuradio-companion`, `python-pyqt5`, `python-scipy`, `python-yaml`,
+  `soapysdr`, `soapyhackrf`, `hackrf`. Debian/Ubuntu: `gnuradio`, `python3-scipy`, `python3-yaml`,
+  `soapysdr-tools`, `soapysdr-module-hackrf`, `hackrf`. Tested with Python 3.14.8, GNU Radio 3.10.12, numpy 2.5.4.
+- With [mise](https://mise.jdx.dev), `mise.toml` makes `python3` inside the repository the one of `.venv`
+  (run `mise trust` once). Without it, a global Python (for example one managed by mise) has no GNU Radio.
+- On Wayland without `qt5-wayland`, Qt prints `Could not find the Qt platform plugin "wayland"` and falls back to
+  XWayland; set `QT_QPA_PLATFORM=xcb` to silence it, or `QT_QPA_PLATFORM=offscreen` to run without a window.
 
 ## Folder tree
 
@@ -15,18 +37,29 @@ Laboratory repository for screening FM broadcast stations with GNU Radio, using 
 │   └── verification_article/    slide deck on automated GNU Radio Companion tests
 ├── flows/
 │   ├── fm-deviation/            FM deviation monitoring flow
+│   │   ├── docs/                stage guides
+│   │   ├── grc/                 flowgraphs
+│   │   │   └── live/            continuous-mode flowgraphs
+│   │   ├── paper/               description paper (LaTeX)
+│   │   ├── tools/               launchers, builders and checks
+│   │   ├── runs/                run outputs and cached inputs (ignored)
+│   │   └── dist/                compiled ZIP (ignored)
 │   └── fm-occupancy/            FM occupancy and power screening flow (dBFS, uncalibrated)
-│       ├── docs/                stage guides
-│       ├── grc/                 flowgraphs
-│       │   └── live/            continuous-mode flowgraphs
-│       ├── paper/               description paper (LaTeX)
-│       ├── tools/               launchers, builders and checks
-│       ├── runs/                run outputs and cached inputs (ignored)
-│       └── dist/                compiled ZIP (ignored)
+│       ├── docs/                definitions and file contracts
+│       ├── grc/                 stage graphs and the complete graph (source of truth)
+│       ├── tools/               checks
+│       ├── generated/           grcc output (ignored)
+│       └── runs/                run outputs and own captures (ignored)
+├── .venv/                       Python virtual environment (ignored)
 ├── lancedb/                     local vector store, empty (ignored)
 ├── odd/
-│   └── repo/layout/             change plans
+│   ├── occupancy/screening/     plan of the occupancy flow
+│   └── repo/layout/             plan of the folder move
 ├── .gitignore
+├── pyproject.toml               Python environment (no packages; system GNU Radio)
+├── uv.lock                      uv lock file of that environment
+├── mise.toml                    activates .venv for mise users
+├── setup_env.sh                 creates and checks .venv
 ├── AGENTS.md                    folder purpose, placement rules, skills
 ├── CLAUDE.md                    imports AGENTS.md
 ├── README.md                    this guide
@@ -48,7 +81,11 @@ Laboratory repository for screening FM broadcast stations with GNU Radio, using 
 | `.gitignore` | Ignore rules for caches, generated flow outputs and local agent state. |
 | `AGENTS.md` | Repository instructions for agents: folder purpose, placement rules and optional skills. |
 | `CLAUDE.md` | Imports `AGENTS.md` so Claude Code reads the same instructions. |
-| `VERSION` | Current repository version. |
+| `VERSION` | Current repository version (`pyproject.toml` repeats it and must match). |
+| `pyproject.toml`, `uv.lock` | Python environment: requires Python ≥ 3.10, declares no packages (GNU Radio and its stack come from the system). |
+| `setup_env.sh` | Creates or repairs `.venv` with `--system-site-packages` on the system Python and checks modules and tools. |
+| `mise.toml` | For mise users: activates `.venv` inside the repository. |
+| `.venv/` | Virtual environment created by `setup_env.sh`. Ignored by git. |
 
 ## Flow folders
 

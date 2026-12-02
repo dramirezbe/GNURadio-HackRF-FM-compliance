@@ -6,7 +6,7 @@ per-channel powers against the truth. Also checks the refusals (bandwidth 0, dif
 configuration in one --work) and the import rules of the generated code. The --real path is never
 run here.
 
-    python3 flows/fm-occupancy/tools/verify_stage01_02.py
+    uv run python flows/fm-occupancy/tools/verify_stage01_02.py
 """
 import json
 import os

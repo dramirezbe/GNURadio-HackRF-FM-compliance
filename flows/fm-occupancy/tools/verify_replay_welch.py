@@ -40,8 +40,8 @@ Choices made where the contract leaves room (all are stated here and in the code
 
 Run from the repository root or from the flow folder:
 
-    /usr/bin/python3 -m unittest -v flows/fm-occupancy/tools/verify_replay_welch.py   (default recording)
-    python3 tools/verify_replay_welch.py --meta PATH/TO/recording.sigmf-meta         (any ci8 recording)
+    uv run python -m unittest -v flows/fm-occupancy/tools/verify_replay_welch.py   (default recording)
+    uv run python tools/verify_replay_welch.py --meta PATH/TO/recording.sigmf-meta         (any ci8 recording)
 """
 import argparse
 import json

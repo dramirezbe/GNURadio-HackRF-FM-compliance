@@ -1,6 +1,6 @@
 """Unit tests for the occ_lib library, loaded from the embedded source of the stage graphs.
 
-Run from the repository root: /usr/bin/python3 -m unittest -v flows/fm-occupancy/tools/test_occ_lib.py
+Run from the repository root: uv run python -m unittest -v flows/fm-occupancy/tools/test_occ_lib.py
 """
 import ast
 import json

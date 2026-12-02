@@ -37,12 +37,14 @@ Solid arrows show the main continuous flow. The dashed arrow shows the IQ side p
 
 ## Run the complete pipeline
 
-From `flows/fm-deviation/`, run the command for your input.
+Create the Python environment once from the repository root with `./setup_env.sh` (see the
+[repository guide](../../README.md#python-environment)). Then, from `flows/fm-deviation/`, run the command for
+your input.
 
 ```bash
-/usr/bin/python3 fm_pipeline.py --synth
-/usr/bin/python3 fm_pipeline.py --database --capture 01
-/usr/bin/python3 fm_pipeline.py --real
+uv run python fm_pipeline.py --synth
+uv run python fm_pipeline.py --database --capture 01
+uv run python fm_pipeline.py --real
 ```
 
 Add `--edit` to open the selected profile in GNU Radio Companion. To open the complete diagram directly, use `gnuradio-companion grc/fm_pipeline_full.grc`. **F6** uses the synthetic profile if none was prepared.
@@ -56,8 +58,8 @@ The Qt panel shows a before/after wideband spectrum, the selected channel spectr
 The batch graphs save intermediate files so you can inspect each stage independently. Run the following commands from `flows/fm-deviation/`.
 
 ```bash
-/usr/bin/python3 tools/run_pipeline.py --work runs/demo prepare synthetic
-/usr/bin/python3 tools/run_pipeline.py --work runs/demo run
+uv run python tools/run_pipeline.py --work runs/demo prepare synthetic
+uv run python tools/run_pipeline.py --work runs/demo run
 cat runs/demo/archive/report.json
 (cd runs/demo/archive && sha256sum -c SHA256SUMS)
 ```
@@ -71,4 +73,4 @@ Open a batch graph with `./tools/open_grc.py grc/<graph>.grc`. The launcher send
 ## Verification and maintenance
 
 - Tested with GNU Radio Companion and runtime **3.10.12.0** on Linux x86-64. The batch tools need `grcc` and NumPy. The standalone continuous script additionally needs PyQt5 and a graphical session. Only hardware mode needs Soapy HackRF. [Verification results and reproduction commands](docs/verification.md)
-- Run `/usr/bin/python3 tools/build_grc.py` for the batch graphs, `/usr/bin/python3 tools/build_live_grc.py` for the independent continuous graphs, or `/usr/bin/python3 tools/build_full.py --all` for the unified GRC, standalone Python, and ZIP. The graph builders require PyYAML. Make lasting graph edits in the builders before regenerating.
+- Run `uv run python tools/build_grc.py` for the batch graphs, `uv run python tools/build_live_grc.py` for the independent continuous graphs, or `uv run python tools/build_full.py --all` for the unified GRC, standalone Python, and ZIP. The graph builders require PyYAML. Make lasting graph edits in the builders before regenerating.

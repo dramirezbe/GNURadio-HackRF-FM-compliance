@@ -14,9 +14,9 @@ Compiles the full graph and the six stage graphs with grcc into temporary folder
 - checks the generated code (no foreign fm_ modules, no import from flows/fm-deviation) and that the occ_lib
   text is byte-identical in the full graph and in the stage graphs.
 
-No SDR is opened: no run uses --real. Python: /usr/bin/python3, from the repository root:
+No SDR is opened: no run uses --real. Python: the .venv of ./setup_env.sh (uv run python), from the repository root:
 
-    /usr/bin/python3 -m unittest -v flows/fm-occupancy/tools/verify_full.py
+    uv run python -m unittest -v flows/fm-occupancy/tools/verify_full.py
 """
 import csv
 import hashlib

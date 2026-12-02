@@ -1,0 +1,22 @@
+# Python environment of the repository (not an installable package).
+#
+# GNU Radio, its Python bindings (gnuradio, pmt), PyQt5, numpy, scipy and PyYAML come from the
+# system packages, because GNU Radio is compiled against the system Python and its numpy. The
+# virtual environment therefore uses the system interpreter with --system-site-packages, and
+# none of those packages is declared below: installing another numpy into .venv would shadow the
+# one GNU Radio was built against.
+#
+# Create the environment with ./setup_env.sh (not with a plain `uv venv` or `uv sync`, which
+# would create .venv without the system packages). Then run everything with `uv run python ...`.
+# Only add dependencies here that the system does not provide.
+
+[project]
+name = "gnuradio-hackrf-fm-compliance"
+version = "0.2.0"
+description = "GNU Radio flows for FM broadcast screening with a HackRF One"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.uv]
+package = false
+python-preference = "only-system"
