@@ -79,5 +79,7 @@ and compare with the known truth. They need a few GB free in the temporary folde
 - A narrow carrier exactly at the tuned centre is removed with the DC offset.
 - One span per run (about ±8 MHz of the centre at 20 MS/s). A sweep of the whole band is not
   implemented.
-- The live HackRF path and the gain selection on hardware were built but, at the time of
-  writing, not verified here. See the plan under `odd/occupancy/` for the state of each task.
+- The live HackRF path was verified on 2026-12-02 at one site (20 MS/s for 30 s with no
+  overflow, repeatability and retuning within 1 dB). The gain selection (`--autogain`) has not
+  been run on hardware. See the plan under `odd/occupancy/` for the state of each task.
+- The synthetic source is for tests only and is not real time.
