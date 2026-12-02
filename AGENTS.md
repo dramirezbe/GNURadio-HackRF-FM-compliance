@@ -34,6 +34,15 @@
   edits in the builders under `tools/` (for example `build_grc.py`,
   `build_live_grc.py`, `build_full.py`), then regenerate. The flow README states this.
 
+## Hardware runs
+
+- A live HackRF run needs exclusive access to the device: close gqrx or any other SDR program first
+  (SoapySDR then reports `no hackrf device matches`).
+- HackRF gain names: gqrx RF/IF/BB = SoapySDR `AMP`/`LNA`/`VGA`. In `flows/fm-occupancy/` they are
+  `--amp` (0 or 14 dB), `--lna` and `--vga`, recorded as `amp_db`, `lna_db` and `vga_db`.
+- Judge real time by live overflows (`O` on the console) and the wall time of a finite run, not by
+  total CPU.
+
 <!-- BEGIN dramirezbe-template -->
 ## Optional skills
 

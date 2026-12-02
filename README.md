@@ -2,6 +2,20 @@
 
 Laboratory repository for screening FM broadcast stations with GNU Radio, using a HackRF One, SigMF recordings or synthetic signals. Each GNU Radio flow lives in its own folder under `flows/`: [FM deviation](flows/fm-deviation/README.md) and [FM occupancy](flows/fm-occupancy/README.md).
 
+## Current state
+
+Version in [`VERSION`](VERSION). Status on 2026-12-02:
+
+- **FM occupancy** (`flows/fm-occupancy/`): complete chain (stages 01 to 06) verified with the synthetic
+  source, the cached database recording and a live HackRF One. A 60 s live run at 20 MS/s with
+  `--amp --lna 24 --vga 8` kept up in real time (no overflow, no clipping) and found eight stations
+  stable within 0.8 dB. Powers are dBFS and uncalibrated: screening only. `--autogain` has not been run
+  on hardware.
+- **FM deviation** (`flows/fm-deviation/`): batch, continuous and unified pipelines; runs on recordings
+  and on a live HackRF. On weak real captures the peak deviation can come out invalid (envelope fades).
+- HackRF gains: gqrx RF/IF/BB are SoapySDR `AMP`/`LNA`/`VGA` (AMP 0 or 14 dB, LNA 0 to 40 dB in steps
+  of 8, VGA 0 to 62 dB in steps of 2). Only one program can hold the HackRF at a time.
+
 ## Python environment
 
 GNU Radio, PyQt5, numpy, scipy and PyYAML come from the **system packages**, because GNU Radio is built against the
@@ -54,7 +68,9 @@ uv run python ...     # run anything with the .venv interpreter (or .venv/bin/py
 ├── lancedb/                     local vector store, empty (ignored)
 ├── odd/
 │   ├── occupancy/screening/     plan of the occupancy flow
-│   └── repo/layout/             plan of the folder move
+│   └── repo/
+│       ├── environment/         plan of the uv environment
+│       └── layout/              plan of the folder move
 ├── .gitignore
 ├── pyproject.toml               Python environment (no packages; system GNU Radio)
 ├── uv.lock                      uv lock file of that environment
@@ -77,7 +93,7 @@ uv run python ...     # run anything with the .venv interpreter (or .venv/bin/py
 | `articles/` | Shared reference material, independent of any flow. Contains the three project specifications (PDFs), reference papers as PDFs and Markdown conversions, `base_article/` (two papers, each as `.md` and `.pdf`, plus `z0_SpectrumSensingFM0_assets/` with a third document in `.md` and `.pdf` and two images), and `verification_article/` (a single `.pptx` slide deck whose file name is `AutomatedTestsInGNURadioCompanion`). See [Where to find things](#where-to-find-things). |
 | `flows/` | One folder per GNU Radio flow: `fm-deviation/` and `fm-occupancy/`. |
 | `lancedb/` | Empty local LanceDB folder. Ignored by git. |
-| `odd/` | Change plans written with the ODD methodology, grouped as `odd/<subsystem>/<module>/`. Currently `odd/repo/layout/` and `odd/occupancy/screening/`. |
+| `odd/` | Change plans written with the ODD methodology, grouped as `odd/<subsystem>/<module>/`. Currently `odd/occupancy/screening/`, `odd/repo/environment/` and `odd/repo/layout/`. |
 | `.gitignore` | Ignore rules for caches, generated flow outputs and local agent state. |
 | `AGENTS.md` | Repository instructions for agents: folder purpose, placement rules and optional skills. |
 | `CLAUDE.md` | Imports `AGENTS.md` so Claude Code reads the same instructions. |
@@ -98,7 +114,7 @@ the source of truth; the Python is only what `grcc` generates.
 |---|---|
 | `README.md`, `docs/contracts.md` | Guide, definitions and file contracts of the flow. |
 | `grc/` | One graph per stage (`fm_occ01_acquisition.grc` to `fm_occ06_report.grc`) and `fm_occupancy_full.grc` for the whole chain. All flow code is embedded in them. |
-| `tools/` | Verification scripts and test helpers (`test_occ_lib.py`, `verify_stage01_02.py`, `verify_stage03_06.py`, `verify_full.py`, `occ_testing.py`). They contain no flow logic. |
+| `tools/` | Verification scripts and test helpers (`test_occ_lib.py`, `verify_stage01_02.py`, `verify_stage03_06.py`, `verify_full.py`, `verify_replay_welch.py`, `occ_testing.py`). They contain no flow logic. |
 | `generated/`, `runs/` | Python from `grcc` and run outputs, created when used. Ignored by git. |
 
 ### `flows/fm-deviation/`
