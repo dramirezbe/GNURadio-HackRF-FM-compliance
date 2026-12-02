@@ -1,9 +1,8 @@
 __pycache__/
 runs/
-grc/*.py
-grc/live/*.py
-
 dist/
+flows/*/grc/*.py
+flows/*/grc/live/*.py
 
 # Local Code Agent
 .atl/

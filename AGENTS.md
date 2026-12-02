@@ -1,3 +1,32 @@
+## Repository layout
+
+- `flows/<name>/`: one GNU Radio flow per folder. The current flow is `flows/fm-deviation/`
+  ([README](flows/fm-deviation/README.md)). Inside a flow folder:
+  - flow root: runtime Python modules and the single-file executable.
+  - `grc/` and `grc/live/`: batch, unified and continuous-mode flowgraphs.
+  - `tools/`: launchers, graph builders and verification scripts.
+  - `docs/`: stage and operation guides.
+  - `paper/`: description document (LaTeX and PDF).
+  - `runs/` and `dist/`: generated run outputs, cached inputs and compiled ZIP.
+- `articles/`: shared reference material (literature, project specifications) that no single flow owns.
+- `odd/<subsystem>/<module>/`: change plans written with the ODD methodology.
+- `.agents/skills/` and `.claude/skills/`: agent skills (identical copies).
+- Root `README.md`: repository guide, folder tree and index of flows.
+- Root `AGENTS.md`, `CLAUDE.md`, `VERSION`, `.gitignore`: repository instructions, version and ignore rules.
+- `.atl/` and `lancedb/`: local, ignored agent folders. Flows should not use or depend on them.
+
+## Placement rules
+
+- Each flow lives in its own `flows/<name>/` folder, with its own `README.md`, code, `grc/`,
+  `tools/`, `docs/`, `paper/` and generated outputs. Do not add flow code at the repository root.
+- Run flow commands from the flow folder (for example `flows/fm-deviation/`), because their
+  paths are relative to it.
+- Put shared reference material in `articles/`, and change plans in `odd/<subsystem>/<module>/`.
+- Generated outputs (`runs/`, `dist/`, generated `grc/*.py`, `__pycache__/`, `.atl/`, `lancedb/`)
+  are never committed.
+- Make lasting graph edits in the builders under `tools/` (for example `build_grc.py`,
+  `build_live_grc.py`, `build_full.py`), then regenerate. The flow README states this.
+
 <!-- BEGIN dramirezbe-template -->
 ## Optional skills
 
