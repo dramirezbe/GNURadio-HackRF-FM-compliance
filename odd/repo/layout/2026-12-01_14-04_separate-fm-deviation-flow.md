@@ -95,8 +95,9 @@ Risks:
 - [x] T6 — `AGENTS.md` states each folder's purpose and where new files belong (one
   folder per flow, no flow code at the root), keeping the skills section.
 - [x] T7 — `VERSION` is `0.1.0`.
-- [ ] T8 — Checks give the same results as T1, and `tools/build_full.py --all` leaves
-  `fm_pipeline.py` and `fm_pipeline_full.grc` unchanged apart from the move.
+- [x] T8 — Checks give the same results as T1, and `tools/build_full.py --all` leaves
+  `fm_pipeline.py` and `fm_pipeline_full.grc` unchanged apart from the move. Accepted on
+  2026-12-02 with a documented deviation (see the evidence).
 - [x] T9 — The paper still compiles with `latexmk` from its new folder, then is cleaned
   with `latexmk -c`.
 
@@ -125,13 +126,31 @@ Checks (pass/fail/skip), identical before and after the move:
 - T6, T10: `articles/` subfolders, `__pycache__/`, the preprocessing guide, `.atl/` and
   `lancedb/` descriptions fixed; root README links re-checked on disk. Links into
   `odd/` work for a clone only once this plan is committed.
-- T8 (open): results match and rebuilt outputs are byte-identical before and after the
-  move. The literal criterion is not met: `build_full.py --all` already rewrote the
-  committed `fm_pipeline.py` before this change (imports reordered, mode 644 to 755).
-  The committed file was left unchanged.
+- T8 (accepted 2026-12-02): results match and rebuilt outputs are byte-identical before
+  and after the move. Deviation from the literal criterion: `build_full.py --all` already
+  rewrote the committed `fm_pipeline.py` before this change (imports reordered, mode 644
+  to 755, no functional change). The committed file was left unchanged.
 
 Existing issues found, outside this scope: `tools/*.py` are not executable although the
 docs call `./tools/...`; `verify_full` needs a prior build on a fresh clone; LaTeX
 auxiliary files are not ignored; some links inside `articles/` are broken; the
-acquisition guide still states 16 dB gains. Physical HackRF operation was not tested.
-Nothing has been committed.
+acquisition guide still states 16 dB gains.
+
+### Final check (2026-12-02)
+
+From a clean clone of the branch (no `dist/`, no cached recording):
+
+| Script | Result |
+|---|---|
+| `verify_pipeline` | 6/1/0 (same `gnuradio.grc.workflows` failure as the baseline) |
+| `verify_live` | 3/0/0 |
+| `verify_preprocess` | 2/0/0 |
+| `verify_full` | fails without `dist/` (known); after `build_full.py --all`, 4/0/1 (the recording-01 test is skipped: the recording is not in a clean clone) |
+
+`build_full.py --all` modified only `fm_pipeline.py` (imports reordered, mode 755), as in T8.
+
+Live HackRF run from the clean clone (receive only, `fm_pipeline.py --real`, centre
+105.2 MHz, station 105.7 MHz, LNA 24 dB, VGA 20 dB, about 24 s): ran without errors at
+7.99 MS/s inferred input and 49.9 windows/s (real time). All 1186 windows were
+`indeterminate` with reason `low_iq_power` (channel power -46.9 dB relative), the known
+power-gate limitation of this flow at these gains; it is not caused by the move.
