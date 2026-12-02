@@ -1,0 +1,255 @@
+{
+  "source": "ANE FM technical plan, Appendix A (2026), flows/fm-full/db_ANE/stations.db",
+  "site": {
+    "municipality": "MANIZALES",
+    "department": "CALDAS",
+    "country": "CO",
+    "dane": "17001"
+  },
+  "filter": {
+    "rule": "stations licensed in DANE 17001, plus stations whose service area includes 17001",
+    "band_mhz": [
+      88.0,
+      108.0
+    ]
+  },
+  "notes": [
+    "Hardcoded for this implementation; regenerate only if the site or the ANE plan changes.",
+    "status PROYECTADO = planned channel, may be off the air.",
+    "power_kw is the licensed power; it cannot be compared with dBFS without calibration."
+  ],
+  "stations": [
+    {
+      "freq_mhz": 89.7,
+      "call_sign": "HJI41",
+      "station_class": "B",
+      "power_kw": 10.0,
+      "status": "ASIGNADO",
+      "licensed_in": "MANIZALES",
+      "licensed_dane": "17001",
+      "origin": "licensed_here",
+      "service_area_dane": [
+        "17001",
+        "17873",
+        "17174",
+        "17524",
+        "66682",
+        "66440",
+        "17088",
+        "17616",
+        "17665"
+      ],
+      "ane_id": 791,
+      "ane_page": 159
+    },
+    {
+      "freq_mhz": 90.3,
+      "call_sign": "HJU72",
+      "station_class": "D",
+      "power_kw": 0.1,
+      "status": "ASIGNADO",
+      "licensed_in": "MANIZALES Área-1",
+      "licensed_dane": "17001",
+      "origin": "licensed_here",
+      "service_area_dane": [
+        "17001"
+      ],
+      "ane_id": 805,
+      "ane_page": 161
+    },
+    {
+      "freq_mhz": 91.7,
+      "call_sign": "HJHC",
+      "station_class": "B",
+      "power_kw": 9.2,
+      "status": "ASIGNADO",
+      "licensed_in": "MANIZALES",
+      "licensed_dane": "17001",
+      "origin": "licensed_here",
+      "service_area_dane": [
+        "17001",
+        "17873",
+        "17524",
+        "17174"
+      ],
+      "ane_id": 792,
+      "ane_page": 159
+    },
+    {
+      "freq_mhz": 92.7,
+      "call_sign": "HJXF",
+      "station_class": "C",
+      "power_kw": 5.0,
+      "status": "ASIGNADO",
+      "licensed_in": "MANIZALES",
+      "licensed_dane": "17001",
+      "origin": "licensed_here",
+      "service_area_dane": [
+        "17001",
+        "17873"
+      ],
+      "ane_id": 824,
+      "ane_page": 165
+    },
+    {
+      "freq_mhz": 95.1,
+      "call_sign": "HJI50",
+      "station_class": "C",
+      "power_kw": 5.0,
+      "status": "ASIGNADO",
+      "licensed_in": "RIOSUCIO",
+      "licensed_dane": "17614",
+      "origin": "serves_here",
+      "service_area_dane": [
+        "17001"
+      ],
+      "ane_id": 832,
+      "ane_page": 167
+    },
+    {
+      "freq_mhz": 95.7,
+      "call_sign": "HJRV",
+      "station_class": "C",
+      "power_kw": 5.0,
+      "status": "ASIGNADO",
+      "licensed_in": "MANIZALES",
+      "licensed_dane": "17001",
+      "origin": "licensed_here",
+      "service_area_dane": [
+        "17001",
+        "17873",
+        "17174"
+      ],
+      "ane_id": 825,
+      "ane_page": 165
+    },
+    {
+      "freq_mhz": 96.3,
+      "call_sign": "HJI42",
+      "station_class": "B",
+      "power_kw": 10.0,
+      "status": "ASIGNADO",
+      "licensed_in": "MANIZALES",
+      "licensed_dane": "17001",
+      "origin": "licensed_here",
+      "service_area_dane": [
+        "17001",
+        "17873",
+        "66440",
+        "66594",
+        "17174",
+        "17486",
+        "17524"
+      ],
+      "ane_id": 793,
+      "ane_page": 159
+    },
+    {
+      "freq_mhz": 99.7,
+      "call_sign": "HJB65",
+      "station_class": "C",
+      "power_kw": 5.0,
+      "status": "ASIGNADO",
+      "licensed_in": "VILLAMARÍA",
+      "licensed_dane": "17873",
+      "origin": "serves_here",
+      "service_area_dane": [
+        "17873",
+        "17174",
+        "17001",
+        "17524"
+      ],
+      "ane_id": 840,
+      "ane_page": 168
+    },
+    {
+      "freq_mhz": 101.2,
+      "call_sign": "HJB25",
+      "station_class": "C",
+      "power_kw": 1.0,
+      "status": "ASIGNADO",
+      "licensed_in": "MANIZALES",
+      "licensed_dane": "17001",
+      "origin": "licensed_here",
+      "service_area_dane": [
+        "17001",
+        "17873"
+      ],
+      "ane_id": 827,
+      "ane_page": 166
+    },
+    {
+      "freq_mhz": 101.7,
+      "call_sign": "HJB62",
+      "station_class": "C",
+      "power_kw": 5.0,
+      "status": "ASIGNADO",
+      "licensed_in": "MANIZALES",
+      "licensed_dane": "17001",
+      "origin": "licensed_here",
+      "service_area_dane": [
+        "17001",
+        "17873",
+        "66440",
+        "17524",
+        "17088",
+        "17616",
+        "17665",
+        "17174"
+      ],
+      "ane_id": 826,
+      "ane_page": 166
+    },
+    {
+      "freq_mhz": 103.2,
+      "call_sign": "HJU73",
+      "station_class": "D",
+      "power_kw": 0.1,
+      "status": "PROYECTADO",
+      "licensed_in": "MANIZALES Área-2",
+      "licensed_dane": "17001",
+      "origin": "licensed_here",
+      "service_area_dane": [
+        "17001"
+      ],
+      "ane_id": 806,
+      "ane_page": 162
+    },
+    {
+      "freq_mhz": 103.7,
+      "call_sign": "HJI43",
+      "station_class": "B",
+      "power_kw": 10.0,
+      "status": "ASIGNADO",
+      "licensed_in": "MANIZALES",
+      "licensed_dane": "17001",
+      "origin": "licensed_here",
+      "service_area_dane": [
+        "17001",
+        "17873",
+        "17174",
+        "17616"
+      ],
+      "ane_id": 794,
+      "ane_page": 159
+    },
+    {
+      "freq_mhz": 105.7,
+      "call_sign": "HJE64",
+      "station_class": "C",
+      "power_kw": 5.0,
+      "status": "ASIGNADO",
+      "licensed_in": "NEIRA",
+      "licensed_dane": "17486",
+      "origin": "serves_here",
+      "service_area_dane": [
+        "17486",
+        "17001",
+        "17524",
+        "17174"
+      ],
+      "ane_id": 829,
+      "ane_page": 166
+    }
+  ]
+}
