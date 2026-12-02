@@ -45,6 +45,7 @@ One IQ samples. It is a prototype for screening.
 | `sample_rate` | 20 000 000 | Samples per second (8 000 000 allowed) |
 | `center_hz` | 98 000 000 | Tuned centre. Use an **even tenth** of a MHz, so that the DC spike falls on the boundary between two channels and not inside one |
 | `bandwidth_hz` | 20 000 000 | Analogue (baseband) filter of the HackRF. **Never 0.** 20 MHz keeps the edge channels flat (15 MHz lost up to 1.4 dB there) |
+| `amp_db` | 0 | HackRF RF amplifier: 0 (off) or 14 (on, `--amp`); `null` for synthetic and replay. Recorded in `run.json`, `acquisition.json` and every `gain` block |
 | `lna_db`, `vga_db` | 24, 20 | HackRF fixed gains (`null` for synthetic and replay). The value is site dependent: 24 and 20 is the highest tested pair without clipping at the current test site (see the gain selection step) |
 | `remove_dc` | true | Remove the DC offset |
 | `fft_size` | 8192 | FFT points |
@@ -76,7 +77,7 @@ File formats:
 
 - `iq.c64`: headerless interleaved `cf32_le`, DC offset removed when `remove_dc`.
 - `acquisition.json`: `source`, `samples`, `sample_rate`, `center_hz`, `bandwidth_hz`,
-  `lna_db`, `vga_db`, `dc_i`, `dc_q` (offset found), `power_dbfs_raw`, `power_dbfs`
+  `lna_db`, `vga_db`, `amp_db`, `dc_i`, `dc_q` (offset found), `power_dbfs_raw`, `power_dbfs`
   (after DC removal), `near_full_scale_ratio` (fraction of samples with |I| or |Q| ≥ 0.99),
   `clipping` (ratio above `clip_limit`), plus the unit and screening marks.
 - `psd.f32`: headerless little-endian float32, one vector of `fft_size` bin powers per
@@ -105,7 +106,7 @@ The flags come from the graph itself (an Embedded Python module plus a Python Sn
 the section `init_before_blocks`), not from a separate launcher:
 
 `--real | --synth | --database` (exclusive), `--meta PATH`, `--capture N`, `--work PATH`,
-`--center HZ`, `--lna N`, `--vga N`, `--no-dc`, `--seconds S` (length of a finite run; a live
+`--center HZ`, `--lna N`, `--vga N`, `--amp` (HackRF RF amplifier on, +14 dB), `--no-dc`, `--seconds S` (length of a finite run; a live
 run without it runs until stopped), `--autogain` (HackRF only: choose the highest gain without
 clipping before the run; not combinable with `--lna`/`--vga` or another source).
 

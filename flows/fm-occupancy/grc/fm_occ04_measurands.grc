@@ -57,9 +57,9 @@ blocks:
 
       FAILURES = []
       PROFILE_KEYS = ("center_hz", "sample_rate", "fft_size", "window_s", "span_half_hz", "dc_mask_hz",
-                      "t_on", "t_off", "n_on", "n_off", "rolling_s", "lna_db", "vga_db")
+                      "t_on", "t_off", "n_on", "n_off", "rolling_s", "lna_db", "vga_db", "amp_db")
       NOMINAL = dict(schema_version=1, source="synthetic", sample_rate=20_000_000, center_hz=98_000_000,
-                     bandwidth_hz=20_000_000, lna_db=None, vga_db=None, remove_dc=True, fft_size=8192,
+                     bandwidth_hz=20_000_000, lna_db=None, vga_db=None, amp_db=None, remove_dc=True, fft_size=8192,
                      window_s=0.1, span_half_hz=8_000_000, dc_mask_hz=30_000, t_on=10, t_off=7, n_on=3,
                      n_off=5, rolling_s=60, clip_limit=1e-5, work="")
       REQUIRES = ('chan_power.f32', 'channels.json', 'acquisition.json',)
@@ -166,7 +166,7 @@ blocks:
           "center_hz": 98000000,
           "bandwidth_hz": 20000000,
           "lna_db": 32,
-          "vga_db": 30,
+          "vga_db": 30, "amp_db": 0,
           "remove_dc": True,
           "fft_size": 8192,
           "window_s": 0.1,
@@ -212,7 +212,7 @@ blocks:
               "units": "dBFS",
               "calibration": "none",
               "screening_only": True,
-              "gain": {"lna_db": _param(params, "lna_db"), "vga_db": _param(params, "vga_db")},
+              "gain": {"lna_db": _param(params, "lna_db"), "vga_db": _param(params, "vga_db"), "amp_db": _param(params, "amp_db")},
           }
 
 

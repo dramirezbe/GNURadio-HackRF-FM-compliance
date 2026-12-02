@@ -458,3 +458,26 @@ checks pass. No out-of-span flag was added (T7 stays partial).
 runs one after the other at equal settings differed by up to 7.7 dB (sd 3.5 dB), and levels
 were about 10 dB higher than in the morning (morning repeat: max 0.29 dB). Live
 comparisons of settings were therefore not conclusive at that time.
+
+### HackRF RF amplifier option (2026-12-02, third session)
+
+User request: run the complete chain with the gains used in gqrx (RF 14, IF 24, BB 8), then add the
+amplifier as an option. gqrx RF/IF/BB are SoapySDR `AMP`/`LNA`/`VGA`; AMP was fixed off in every
+graph.
+
+Change: `--amp` (HackRF only) turns the RF amplifier on (+14 dB). The profile field `amp_db` is 0 or
+14 for `hackrf` and `null` otherwise; it is compared like `lna_db`/`vga_db` when a `--work` folder is
+reused, validated, applied in the acquisition source and in the `--autogain` ladder (which keeps
+the given AMP and chooses LNA/VGA), and recorded in `acquisition.json` and every `gain` block. A
+`run.json` written before this change has no `amp_db` and is refused for `hackrf` runs: use a new
+`--work` folder. Checks added: `--amp` with `--synth` is an argument error (stage 01 and complete
+graph); the profile gives 14 / 0 / `null`; `amp_db` 7 is refused.
+
+Live evidence (98.0 MHz, 20 MS/s, AMP 14, LNA 24, VGA 8, with the amplifier forced on in the
+generated code before the option existed): 20 s and 60 s runs, 60 s in 62 s of wall time, 0
+overflows, `near_full_scale_ratio` 0, floor about -66.7 dBFS, no unreliable-floor window. Eight
+channels occupied in 598 of 600 windows, each raised once and never cleared (91.7, 95.7, 99.7,
+101.1, 101.3, 101.7, 103.7, 105.7 MHz), standard deviation 0.2 to 0.8 dB over 60 s.
+103.5/103.9 MHz (spill from 103.7) peaked above `t_on` but never for `n_on` windows. 99.9 and
+100.1 MHz sit steady at -59 and -61.5 dBFS (sd 0.07 dB), 2 MHz above the centre: probably a
+receiver spur, not confirmed by retuning.

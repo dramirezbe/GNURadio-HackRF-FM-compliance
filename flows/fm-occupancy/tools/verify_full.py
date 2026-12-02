@@ -376,6 +376,32 @@ class Full(unittest.TestCase):
                "24", ok)
         self.assertTrue(ok)
 
+    def test_18b_amp_option(self):
+        """--amp: argument error off --real; amp_db 14/0 in the profile; validate refuses other values."""
+        r = run([sys.executable, self.full_py, "--synth", "--amp", "--work", self.tmp / "amp"], env=self.env)
+        sys.path.insert(0, str(self.gen_full))
+        try:
+            import importlib
+            cli = importlib.import_module("fm_occupancy_full_cli")
+            base = ["--real", "--lna", "24", "--vga", "8", "--seconds", "1"]
+            on, _ = cli.build(cli.parse(base + ["--amp"]))
+            off, _ = cli.build(cli.parse(base))
+            synth, _ = cli.build(cli.parse(["--synth"]))
+            bad = dict(on, amp_db=7)
+            try:
+                cli.validate(bad)
+                refused = False
+            except SystemExit:
+                refused = True
+        finally:
+            sys.path.remove(str(self.gen_full))
+        ok = (r.returncode == 2 and "--amp" in r.stderr and on["amp_db"] == 14 and off["amp_db"] == 0
+              and synth["amp_db"] is None and refused)
+        record("--amp: refused with --synth; amp_db 14 / 0 / null (synth); amp_db 7 refused",
+               "exit %d; %r / %r / %r; refused %s" % (r.returncode, on["amp_db"], off["amp_db"],
+                                                      synth["amp_db"], refused), "2; 14 / 0 / None; True", ok)
+        self.assertTrue(ok, r.stderr)
+
     # --- generated code and copies -------------------------------------------------------------
     def test_19_generated_imports(self):
         allowed = re.compile(r"^fm_occupancy_full_(acq|channel_power|cli|measurands|meter|meter_tail|occ_lib|report|"

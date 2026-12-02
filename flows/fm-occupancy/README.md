@@ -52,13 +52,24 @@ uv run python generated/fm_occupancy_full.py --real --work runs/live
 ```
 
 Flags: `--real | --synth | --database` (exclusive), `--meta`, `--capture`, `--work`, `--center`,
-`--lna`, `--vga`, `--no-dc`, `--seconds`, `--autogain` (HackRF only). Stage graphs take `--work`
+`--lna`, `--vga`, `--amp`, `--no-dc`, `--seconds`, `--autogain` (HackRF only). Stage graphs take `--work`
 (stage 01 takes the same flags as above). For a run without a display, set
 `QT_QPA_PLATFORM=offscreen`.
 
 Use an even tenth of a MHz for `--center` (the default is 98.0 MHz), so the DC spike falls between
 two channels. Set the analogue bandwidth to 20 MHz (the graphs do this and refuse 0); 15 MHz lowered the edge channels by up to 1.4 dB.
 The usable gain depends on the site: choose the highest fixed gain without clipping.
+
+HackRF gain names: gqrx shows them as RF, IF and BB; SoapySDR and this flow call them `AMP`, `LNA` and
+`VGA`. RF 14 in gqrx is `--amp` (the amplifier is on/off, 0 or 14 dB), IF is `--lna` (0 to 40 dB in
+steps of 8) and BB is `--vga` (0 to 62 dB in steps of 2). With `--autogain`, `--amp` stays as given
+and the ladder chooses LNA and VGA. Close gqrx or any other program that holds the HackRF first: the
+device can be opened by one program only.
+
+```bash
+# gqrx RF 14, IF 24, BB 8
+uv run python generated/fm_occupancy_full.py --real --amp --lna 24 --vga 8 --seconds 60 --work runs/live-amp
+```
 
 ## Check
 
@@ -85,5 +96,7 @@ The live HackRF checks are manual; the plan under `odd/occupancy/` records them.
   implemented.
 - The live HackRF path was verified on 2026-12-02 at one site (20 MS/s for 30 s with no
   overflow, repeatability and retuning within 1 dB). The gain selection (`--autogain`) has not
-  been run on hardware. See the plan under `odd/occupancy/` for the state of each task.
+  been run on hardware. On 2026-12-02 a run with `--amp --lna 24 --vga 8` ran 60 s
+  in real time (62 s wall time, no overflow, no clipping, floor about -66.7 dBFS) and found eight
+  stations stable within 0.8 dB. See the plan under `odd/occupancy/` for the state of each task.
 - The synthetic source is for tests only and is not real time.
