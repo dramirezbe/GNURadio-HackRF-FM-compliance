@@ -1,8 +1,9 @@
 ## Repository layout
 
 - `flows/<name>/`: one GNU Radio flow per folder: `flows/fm-deviation/`
-  ([README](flows/fm-deviation/README.md)) and `flows/fm-occupancy/`
-  ([README](flows/fm-occupancy/README.md)). Inside a flow folder:
+  ([README](flows/fm-deviation/README.md)), `flows/fm-occupancy/`
+  ([README](flows/fm-occupancy/README.md)) and `flows/fm-full/` ([README](flows/fm-full/README.md),
+  design stage). Inside a flow folder:
   - flow root: runtime Python modules and the single-file executable.
   - `grc/` and `grc/live/`: batch, unified and continuous-mode flowgraphs.
   - `tools/`: launchers, graph builders and verification scripts.
