@@ -66,6 +66,7 @@ python3 tools/test_occ_lib.py            # unit tests of the embedded library, l
 python3 tools/verify_stage01_02.py       # stages 01 and 02 against the synthetic truth
 python3 tools/verify_stage03_06.py       # stages 03 to 06, each alone and in order
 python3 tools/verify_full.py             # complete graph against the six stages
+python3 tools/verify_replay_welch.py     # replay of recording 01 against an independent Welch estimate (--meta for another recording)
 ```
 
 They compile the graphs with `grcc`, run them on the synthetic source or the cached recording,
