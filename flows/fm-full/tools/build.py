@@ -6,8 +6,8 @@ Step 1: every hier block `grc/blocks/*.grc` goes to `generated/` with `grcc`, wh
 Step 2: every top graph `grc/*.grc` is compiled to `generated/<name>.py`, with
 `GRC_BLOCKS_PATH` pointing at `generated/` so that the hier blocks are found.
 
-Usage (from any folder):
-    python3 tools/build.py [--clean] [--only NAME] [--root PATH]
+Usage (from flows/fm-full/):
+    uv run python tools/build.py [--clean] [--only NAME] [--root PATH]
 
 --clean      remove generated/ first
 --only NAME  compile only the top graph NAME (file stem or NAME.grc); blocks are always built

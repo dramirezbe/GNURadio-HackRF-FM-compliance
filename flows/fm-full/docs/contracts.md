@@ -10,8 +10,9 @@ this file wins; the differences are listed in section 17.
   is 0 dBFS.
 - **Hz**, **kHz**, **MHz**: frequencies. **dB**: ratios. **s**: seconds. **samples**: integer sample index.
 - **No calibration**: no dBm, no antenna factor, no reference plane. Licensed `power_kw` is never compared with dBFS.
-- Every output (PMT message, `records.ndjson` line, `summary.json`) carries `"units": "dBFS"`,
-  `"calibration": "none"`, `"screening_only": true` and `"mark": "FOR SCREENING ONLY"`.
+- Every output file (`records.ndjson` line, `summary.json`) carries `"units": "dBFS"`,
+  `"calibration": "none"`, `"screening_only": true` and `"mark": "FOR SCREENING ONLY"`. PMT messages are internal
+  between blocks and do not carry these marks.
 - Frequencies in records use one decimal in MHz (`97.7`), the join key of the ANE `frecuencia_mhz`.
 
 ## 2. Source (`fm_source`)
@@ -19,7 +20,7 @@ this file wins; the differences are listed in section 17.
 | Item | Contract |
 |---|---|
 | Sample rate | 20 000 000 S/s |
-| Centre | Live `--real`: 97 700 000 Hz. `--database` and `--synth`: taken from the source metadata (`--database`: 98 000 000 Hz). |
+| Centre | `--real` and `--synth`: 97 700 000 Hz. `--database`: taken from the SigMF metadata (98 000 000 Hz for the IQ database). |
 | Baseband filter | 20 000 000 Hz. A bandwidth of 0 is refused (error, no run). |
 | Sample type | complex float32; HackRF int8 samples divided by 128 |
 | DC removal | `blocks.correctiq`, once, before the PSD/demod split. Run-level DC estimate `dc_i`, `dc_q` is recorded. |
@@ -28,13 +29,13 @@ this file wins; the differences are listed in section 17.
 | Other CLI | `--capture N` (database capture index, default 1), `--meta PATH` (local SigMF `.sigmf-meta` + `.sigmf-data` pair instead of the cached download), `--work PATH` (run folder, default `runs/<run_id>/`), `--seconds S` (finite run; without it the run lasts until the window is closed) |
 | Run id | `YYYYMMDD_HHMMSS_<source>`, for example `20261204_101500_database` |
 
-**Source quality** (counted on the raw samples, before DC removal, because clipping is an ADC property):
+**Source quality** (clip % on the raw samples before DC removal, because clipping is an ADC property; peak on the DC-removed samples):
 
 | Quality item | Definition | Warning |
 |---|---|---|
 | Clip % | 100 · (samples with `\|I\| ≥ 0.99` or `\|Q\| ≥ 0.99`) / samples | `clipping` when clip % > 0 |
 | Peak dBFS | `20·log10(max \|x\|)` over the DC-removed samples (complex magnitude) | `weak_peak` when peak < −20 dBFS |
-| Overflows | Count of overflow events reported by the Soapy source (console `O`). `null` if the source does not expose them (`--synth`, `--database`: 0 by definition). | none |
+| Overflows | Count of overflow events reported by the Soapy source (console `O`). Always 0 for `--synth` and `--database`. `null` only for `--real` when the Soapy source does not expose the count. | none |
 | Loop boundary | Database replay only: the sample index where the replay wraps. The PSD and demod windows that contain it carry `loop_boundary: true`. The flag is reported only; it does not gate anything in phase 1. | none |
 
 Warnings are printed on the console when they first occur and listed in `summary.json`.
@@ -75,8 +76,10 @@ A unit tone (`|x| = 1`) reads 0 dBFS when its bins are summed. White noise of va
 - **Edge zone**: `8.0 MHz < |f_p − centre| ≤ 9.8 MHz`, 18 positions per side → **36 positions**. Shown in records and
   messages with `edge: true`; never detected. The limit 9.8 MHz keeps the whole ±100 kHz band of every shown position
   inside the ±10 MHz FFT (9.9 MHz would reach past +10 MHz in the bin grid).
-- Total shown: **197 positions** (87.8 … 107.6 MHz at 97.7 MHz centre).
-- **Channel**: the bins with `|f_bin − f_p| ≤ 100 kHz` (inclusive), about 82 bins.
+- Total shown: **197 positions** (87.9 … 107.5 MHz at 97.7 MHz centre).
+- **Channel**: the bins with `|f_bin − f_p| ≤ 100 kHz` (inclusive): 82 bins for most positions, 81 for a few,
+  depending on where the position falls on the bin grid. The sums are not normalised to a fixed bin count; the
+  resulting bias (≤ 0.05 dB) is accepted.
 - **DC mask**: bins with `|f_bin − centre| ≤ 30 kHz` are excluded from channel sums. A channel sum with `used` of
   `total` bins is rescaled by `total / used` (as in `fm-occupancy`). Masked bins are not used by OBW either.
 
@@ -118,9 +121,7 @@ A position `i` is **detected** in a window if and only if all of the following h
 2. the local floor is available and `margin_db ≥ threshold_db`;
 3. local maximum with the tie rule: `P_i > P_{i−1}` **and** `P_i ≥ P_{i+1}`.
 
-Tie rule: when two neighbours have equal power, the **lower frequency** wins. The plan's formula
-(`P_i ≥ P_{i−1}` and `P_i > P_{i+1}`) gives the upper frequency the tie; this file uses the rule stated in words (see
-section 17).
+Tie rule: when two neighbours have equal power, the **lower frequency** wins (see section 17).
 
 Neighbours `i ± 1` always exist, because the shown positions extend 0.1 MHz beyond the usable zone.
 
@@ -145,12 +146,13 @@ For each position `i` in the block:
 
 - Input: the block-mean linear spectrum `P̄[k]` (mean over the block's windows), analysis window
   `|f_k − f_p| ≤ 150 kHz`, DC-masked bins excluded.
-- Cumulative power in ascending frequency; `f_lo` = first frequency where the cumulative reaches 0.5 % of the total,
-  `f_hi` = first frequency where it reaches 99.5 %. `obw_khz = (f_hi − f_lo)/1000`.
+- Cumulative power in ascending frequency, inclusive (`S[k] = Σ_{j ≤ k} P̄[j]` over the analysis bins), with
+  `T = S[last]`. `f_lo` = centre frequency of the first bin with `S[k] ≥ 0.005·T`; `f_hi` = centre frequency of the
+  first bin with `S[k] ≥ 0.995·T`. No interpolation. `obw_khz = (f_hi − f_lo)/1000`.
 - No floor subtraction.
 - Status, in this order:
   1. `not_measured` if `detection_fraction < 0.5`;
-  2. `invalid_low_margin` if `margin_db < 20 dB`;
+  2. `invalid_low_margin` if `margin_db < 20 dB` or `margin_db` is `null` (no floor window, or edge position);
   3. `ok` otherwise (`obw_khz` is a number; otherwise `null`).
 
 ## 10. Demodulation (`fm_demod`, on demand)
@@ -164,7 +166,7 @@ For each position `i` in the block:
 | Retune | the channel frequency is set by the entry; on a retune the next **50 ms (20 000 samples at 400 kS/s)** are discarded before windowing |
 | Flags | `startup`: first 2 windows after the start or after a retune. `phase_near_wrap`: any `\|mpx\| ≥ 180 kHz` in the window. `nonfinite`: any NaN or Inf in the window. |
 | Off | the branch is idle: no computation, no messages |
-| Audio | rational resampler 400 k → 48 k (interpolation 3, decimation 25) → `analog.fm_deemph` (75 µs) → `multiply_const` (volume) → `audio.sink` at 48 kHz with `ok_to_block = False` |
+| Audio | MPX → low-pass FIR **15 kHz**, transition 4 kHz, at 400 kS/s (removes pilot, stereo and RDS) → rational resampler 400 k → 48 k (interpolation 3, decimation 25) → `analog.fm_deemph` (75 µs) → `multiply_const` (volume, scaled from Hz to audio units by `1/75 000`) → `audio.sink` at 48 kHz with `ok_to_block = False`. Audio is mono (L+R). |
 | Pilot | none in phase 1 |
 
 Window validity for aggregation: a window is valid when none of `startup`, `phase_near_wrap`, `nonfinite` is set.
@@ -187,7 +189,8 @@ Over the **valid** demod windows of the block (section 10):
 Gate, in this order:
 
 1. position not demodulated in the block → `dev_status: "not_measured"`, all values `null`;
-2. block margin of that position (section 8) below 20 dB → `invalid`, `dev_reason: "low_margin"`, values `null`;
+2. block margin of that position (section 8) below 20 dB or `null` (no floor window, edge position) → `invalid`,
+   `dev_reason: "low_margin"`, values `null`;
 3. no valid window → `invalid`, `dev_reason: "no_valid_windows"`, values `null`;
 4. otherwise `ok`, `dev_reason: null`.
 
@@ -195,7 +198,8 @@ In `fm_demod_test` (no PSD, no records) the same values are shown **ungated**.
 
 ## 12. PMT messages
 
-Field types: `u32`, `f64`, `bool`, `str`, `f32[n]` (vector of n float32 values; `NaN` where a value is not available).
+Field types: `u32`, `u64`, `f64`, `bool`, `str`, and vectors `f32[n]`, `bool[n]`, `u32[n]`, `str[n]` of n values (`NaN` in
+`f32[n]` where a value is not available).
 
 **`psd_window`**, every PSD window (`fm_psd`, about 10 per second):
 
@@ -231,6 +235,23 @@ Field types: `u32`, `f64`, `bool`, `str`, `f32[n]` (vector of n float32 values; 
 | `floor_windows` | u32[197] | | section 8 |
 | `obw_khz` | f32[197] | kHz | section 9 (`NaN` if not `ok`) |
 | `obw_status` | str[197] | | `ok`, `invalid_low_margin`, `not_measured` |
+
+**`source_status`**, every PSD window length (`fm_source`, every 1 998 848 source samples, aligned with the PSD
+windows; values are run-to-date unless noted):
+
+| Field | Type | Unit | Meaning |
+|---|---|---|---|
+| `t_samples` | u64 | samples | source sample index at the end of the interval |
+| `clip_pct` | f64 | % | run-to-date clip % (section 2) |
+| `peak_dbfs` | f64 | dBFS | run-to-date peak (section 2) |
+| `overflows` | u32 or null | | run-to-date overflow count (section 2) |
+| `dc_i`, `dc_q` | f64 | full scale | run-to-date DC estimate removed by `correctiq` |
+| `loop_boundary` | bool | | a database loop wrap fell in this interval |
+| `amp_db`, `lna_db`, `vga_db` | u32 or null | dB | gains; `null` unless `--real` |
+| `warnings` | str[n] | | warnings raised so far (`clipping`, `weak_peak`) |
+
+`fm_records` takes the run-to-date values of the last `source_status` of a block for the record fields, and sets the
+block flags `overflow` (the count grew during the block) and `loop_boundary` (any interval of the block had it).
 
 **`demod_window`**, every 20 ms (`fm_demod`, enabled only):
 
@@ -298,8 +319,8 @@ Example (one line, wrapped here for reading; in the file it is a single line):
  "mark": "FOR SCREENING ONLY", "screening_only": true, "source": "hackrf", "block_index": 3,
  "block_start_s": 29.98272, "block_start_utc": "2026-12-04T10:15:29.982720Z", "windows": 100,
  "freq_mhz": 99.7, "edge": false, "licensed": true,
- "license": {"call_sign": "HJI41", "station_class": "B", "power_kw": 10.0, "status": "ASIGNADO",
-             "licensed_in": "MANIZALES", "licensed_dane": "17001", "ane_id": 791},
+ "license": {"call_sign": "HJB65", "station_class": "C", "power_kw": 5.0, "status": "ASIGNADO",
+             "licensed_in": "VILLAMARÍA", "licensed_dane": "17873", "ane_id": 840},
  "detection_fraction": 1.0, "channel_power_dbfs": -38.41, "local_floor_dbfs": -61.02,
  "threshold_db": 3.0, "margin_db": 22.6, "obw_khz": 182.4, "obw_status": "ok",
  "dev_status": "ok", "dev_reason": null, "dev_p99_hz": 52310.5, "dev_peak_hz": 61822.0,
@@ -321,7 +342,7 @@ Written once at the end of the run (finite run or window closed). Fields:
 | `units`, `calibration`, `mark`, `screening_only` | | as in section 13 |
 | `source` | str | `hackrf`, `synth`, `database` |
 | `source_detail` | object | `capture` (database), `meta` path (database, if `--meta`), `synth_truth` file (synth) |
-| `centre_hz` | int | 97 700 000 live, 98 000 000 database |
+| `centre_hz` | int | 97 700 000 live and synth, 98 000 000 database |
 | `sample_rate_hz` | int | 20 000 000 |
 | `baseband_filter_hz` | int | 20 000 000 |
 | `gains` | object or null | `amp_db`, `lna_db`, `vga_db` (`null` unless `hackrf`) |
@@ -362,7 +383,9 @@ The values above are illustrative.
 |---|---|---|---|
 | Sample rate `fs` | 20 000 000 | S/s | source, PSD, demod (÷50) |
 | Centre (live) | 97 700 000 | Hz | source, PSD, records |
+| Centre (synth) | 97 700 000 | Hz | source |
 | Centre (database) | 98 000 000 | Hz | source (from metadata) |
+| `--capture` | 1 (default), 1…19 | index | source (database) |
 | Baseband filter | 20 000 000 | Hz | source |
 | `--amp` | 0 or 14 (default 14) | dB | source |
 | `--lna` | 0…40, step 8 (default 32) | dB | source |
@@ -371,6 +394,7 @@ The values above are illustrative.
 | Clip warning | > 0 | % | source, summary |
 | Weak peak warning | < −20 | dBFS | source, summary |
 | FFT size `N` | 8192 | points | PSD |
+| FFT window | Blackman-Harris (4-term) | | PSD |
 | Frames per window | 244 | frames | PSD |
 | PSD window | 0.0999424 | s | PSD, summary |
 | Block length | 100 | windows | PSD, records |
@@ -401,6 +425,11 @@ The values above are illustrative.
 | Startup windows | 2 | windows | demod |
 | Phase wrap limit | 180 000 | Hz | demod |
 | Deviation percentile | 99 | % | demod, records |
+| Demod enabled at start | false (off) | | demod |
+| Demod frequency at start | 99.7 (range: usable positions, step 0.1) | MHz | demod |
+| Volume | 0.5 (range 0…1) | | demod audio |
+| Audio LPF cutoff / transition | 15 000 / 4 000 | Hz | demod audio |
+| Audio scale | 1 / 75 000 | 1/Hz | demod audio |
 | Audio resampler | 3 / 25 (400 k → 48 k) | interp / decim | demod audio |
 | De-emphasis | 75 | µs | demod audio |
 | Audio rate | 48 000 | Hz | demod audio |
@@ -421,11 +450,15 @@ The values above are illustrative.
 
 | Point | Plan | This file | Reason |
 |---|---|---|---|
-| Tie rule | `P_i ≥ P_{i−1}` and `P_i > P_{i+1}`, but "the lower frequency wins" | `P_i > P_{i−1}` and `P_i ≥ P_{i+1}` (lower wins) | The plan's formula gives the upper frequency the tie; the stated intent is the lower one |
-| Reference offsets | "±250 kHz … ±1 MHz" in the decisions, "±3…±10" (300 kHz…1 MHz) in the task text | 300 kHz … 1 MHz, guard ±100/±200 kHz | Task text is the later, explicit rule |
+| Tie rule | not in the plan; T1 orchestrator decision "the lower frequency wins" | `P_i > P_{i−1}` and `P_i ≥ P_{i+1}` (lower wins) | This formula makes the lower frequency win a tie |
+| Reference offsets | "±250 kHz … ±1 MHz" | 300 kHz … 1 MHz (±3…±10 positions), guard ±100/±200 kHz | T1 orchestrator decision: the first position beyond 250 kHz on the 100 kHz raster |
 | Edge zone limit | "8–10 MHz" | 8.0 < \|offset\| ≤ 9.8 MHz (197 positions) | Whole ±100 kHz band must lie in the FFT |
 | Lower half | "keep the lower half" | `⌈n/2⌉` lowest cells | Defined for odd counts |
 | Overflows | not defined | source-reported count, `null` if not exposed | Sibling flows do not count them |
 | Phase-1 alerts | the plan's metrics table lists over-bandwidth and over-modulation alerts | not phase-1 outputs | Revision 3 scope |
 | Records period | "every 10 s" | one record per block (100 windows = 9.994 s) | Blocks are the unit of aggregation |
 | Clip and peak measured on | not defined | raw samples for clip; DC-removed for peak | Clip is an ADC property |
+| Source quality to records | not defined | `source_status` message (section 12) | `fm_records` only joins messages |
+| Null margin | not defined | treated as below 20 dB (`invalid_low_margin`, `low_margin`) | No floor means no evidence of a strong signal |
+| Audio LPF | 15 kHz in the architecture | 15 kHz, transition 4 kHz, mono | Removes pilot, stereo and RDS before the speaker |
+| Synth centre | not defined | 97 700 000 Hz, as live | Same raster and DC position as the live run |
