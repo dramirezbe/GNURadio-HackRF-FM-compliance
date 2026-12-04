@@ -26,7 +26,7 @@ this file wins; the differences are listed in section 18.
 | DC removal | `blocks.correctiq`, once, before the PSD/demod split. Run-level DC estimate `dc_i`, `dc_q` is recorded. |
 | Gains (live only) | `--amp` ∈ {0, 14} dB (default 14); `--lna` ∈ {0, 8, …, 40} dB (default 32); `--vga` ∈ {0, 2, …, 62} dB (default 20). Recorded as `amp_db`, `lna_db`, `vga_db`. `null` for `--database` and `--synth`. |
 | Sources | `--real` (HackRF, exclusive access), `--synth` (synthetic FM stations, known truth), `--database` (replay of a SigMF capture from the IQ database, looped). Exactly one is given. |
-| Other CLI | `--capture N` (database capture index, default 1), `--meta PATH` (local SigMF `.sigmf-meta` + `.sigmf-data` pair instead of the cached download), `--work PATH` (run folder, default `runs/<run_id>/`), `--seconds S` (finite run; without it the run lasts until the window is closed), `--synth-gain DB` (synth only, default 0) |
+| Other CLI | `--capture N` (database capture index, default 1), `--meta PATH` (local SigMF `.sigmf-meta` + `.sigmf-data` pair instead of the cached download; cache `flows/fm-full/runs/inputs/`, files `NN_98MHz_20Ms_L16dB_G16dB_NoAmp.sigmf-meta|data` with `NN` = capture as two digits, downloaded when missing from `https://raw.githubusercontent.com/dramirezbe/DataBase-IQ-FM-88MHz-108MHz/main/`), `--work PATH` (run folder, default `runs/<run_id>/`), `--seconds S` (finite run; without it the run lasts until the window is closed), `--synth-gain DB` (synth only, default 0) |
 | Run id | `YYYYMMDD_HHMMSS_<source>`, for example `20261204_101500_database` |
 
 **Source quality** (clip % on the raw samples before DC removal, because clipping is an ADC property; peak on the DC-removed samples):
@@ -34,13 +34,13 @@ this file wins; the differences are listed in section 18.
 | Quality item | Definition | Warning |
 |---|---|---|
 | Clip % | 100 · (samples with `\|I\| ≥ 0.99` or `\|Q\| ≥ 0.99`) / samples | `clipping` when clip % > 0 |
-| Peak dBFS | `20·log10(max \|x\|)` over the DC-removed samples (complex magnitude) | `weak_peak` when peak < −20 dBFS |
+| Peak dBFS | `20·log10(max \|x\|)` over the DC-removed samples (complex magnitude) | `weak_peak` when the run-to-date peak is < −20 dBFS at the end of a block (evaluated per block, not latched: it clears once the peak rises) |
 | Overflows | Count of overflow events reported by the Soapy source (console `O`). Always 0 for `--synth` and `--database`. `null` only for `--real` when the Soapy source does not expose the count. | none |
 | Loop boundary | Database replay only: stream tag `loop_boundary` at the wrap. The PSD and demod windows that contain it carry `loop_boundary: true`. The flag is reported only; it does not gate anything in phase 1. | none |
 
-Warnings are printed on the console when they first occur and listed in `summary.json`.
+Warnings are printed on the console when they first occur and listed in `summary.json` if they held at the end of the run.
 
-**Input refusal.** `--database`/`--meta` with a sample rate other than 20 000 000 S/s, or a centre that is not a
+**Input refusal.** `--database`/`--meta` with a datatype other than `ci8` (`ci8_le`/`ci8_be` accepted), a sample rate other than 20 000 000 S/s, or a centre that is not a
 multiple of 100 000 Hz, is refused (error, no run). A demod frequency outside the usable zone is refused by the
 panel (it keeps the previous frequency and prints a warning).
 
@@ -53,7 +53,7 @@ propagate them with the usual rate scaling):
 | `loop_boundary` | bool `true` | at the first sample after a database replay wraps |
 
 **Synthetic source** (`--synth`, centre 97 700 000 Hz, 20 MS/s). Every station is FM with a 1 kHz audio tone at the
-given peak deviation (no pilot), added to a floor of complex white noise. The floor is shaped by a ripple of ±3 dB
+given peak deviation (no pilot), added to a floor of complex white noise. The floor is shaped by a ripple of ±1 dB
 (sinusoidal in dB, period 1.5 MHz, phase 0 at the centre) applied with a FIR filter so the floor changes with
 frequency like the live one. Then a DC offset `0.01 + 0.005j` is added (removed by `correctiq`), and the samples are
 quantised to int8 (÷128) as the HackRF does.
@@ -65,14 +65,18 @@ quantised to int8 (÷128) as the HackRF does.
 | 99.7 | −40 | 75 | margin about 30 dB |
 | 101.2 | −35 | 50 | even tenth; 500 kHz pair with 101.7 |
 | 101.7 | −45 | 50 | second of the pair |
-| 103.7 | −62 | 50 | weak, near the threshold |
+| 103.7 | −52 | 50 | weak: about 8 dB over the floor |
 | 105.7 | −45 | 50 | next to the ±8 MHz limit |
 
-Floor: −70 dBFS per 200 kHz channel at the ripple mean. No signal at the other positions or in the edge zone.
+Floor: −60 dBFS per 200 kHz channel at the ripple mean (added noise). The int8 quantisation adds about −69.9 dBFS
+per 200 kHz, so the **effective floor** is about −59.6 dBFS; `synth_truth.json` records both. The ±1 dB ripple keeps
+every crest below the 3 dB minimum threshold (no false detections). No signal at the other positions or in the edge
+zone. **Truth for channel-power checks** = station level + effective floor in that channel (linear sum); tolerance
+0.5 dB.
 Clip / weak tests: `--synth-gain DB` (default 0) scales the whole synthetic signal before quantisation, so +20 dB
 clips and −30 dB gives a weak peak.
 
-`synth_truth.json` (written in the run folder): `{"centre_hz", "sample_rate_hz", "floor_dbfs_per_200khz",
+`synth_truth.json` (written in the run folder): `{"centre_hz", "sample_rate_hz", "floor_dbfs_per_200khz", "floor_effective_dbfs_per_200khz",
 "ripple_db", "ripple_period_hz", "dc": [i, q], "synth_gain_db", "stations": [{"freq_mhz", "level_dbfs",
 "deviation_hz", "audio_hz"}]}`.
 
@@ -115,7 +119,7 @@ A unit tone (`|x| = 1`) reads 0 dBFS when its bins are summed. White noise of va
 - Total shown: **197 positions** (87.9 … 107.5 MHz at 97.7 MHz centre).
 - **Channel**: the bins with `|f_bin − f_p| ≤ 100 kHz` (inclusive): 82 bins for most positions, 81 for a few,
   depending on where the position falls on the bin grid. The sums are not normalised to a fixed bin count; the
-  resulting bias (≤ 0.05 dB) is accepted.
+  resulting bias (≈ 0.05 dB) is accepted.
 - **DC mask**: bins with `|f_bin − centre| ≤ 30 kHz` are excluded from channel sums. A channel sum with `used` of
   `total` bins is rescaled by `total / used` (as in `fm-occupancy`). Masked bins are not used by OBW either.
 
@@ -195,14 +199,14 @@ For each position `i` in the block:
 
 | Stage | Contract |
 |---|---|
-| Channel | `freq_xlating_fir_filter_ccf`, decimation **50** → 400 000 S/s (from 20 MS/s), linear-phase FIR, cutoff **115 kHz**, transition **30 kHz** |
+| Channel | `freq_xlating_fir_filter_ccf`, decimation **50** → 400 000 S/s (from 20 MS/s), linear-phase FIR `firdes.low_pass_2(1, 20e6, 115e3, 30e3, 60, WIN_KAISER)` (as `fm-deviation`): cutoff **115 kHz**, transition **30 kHz**, 60 dB stopband |
 | Discriminator | `quadrature_demod_cf`, gain `fs_mpx/(2π)` with `fs_mpx = 400 000` → output MPX in Hz |
 | Window | **20 ms = 8000 samples** |
 | Per window | `d = mpx − mean(mpx)`; `peak_hz = max\|d\|`; `p99_hz = 99th percentile of \|d\|`; `offset_hz = mean(mpx)` (includes the HackRF ppm error, about ±2 kHz) |
 | Retune | the channel frequency is set by the entry; on a retune the next **50 ms (20 000 samples at 400 kS/s)** are discarded before windowing |
 | Flags | `startup`: first 2 windows after the start or after a retune. `phase_near_wrap`: any `\|mpx\| ≥ 180 kHz` in the window. `nonfinite`: any NaN or Inf in the window. |
 | Off | the branch is idle: no computation, no messages |
-| Audio | MPX → low-pass FIR **15 kHz**, transition 4 kHz, at 400 kS/s (removes pilot, stereo and RDS) → rational resampler 400 k → 48 k (interpolation 3, decimation 25) → `analog.fm_deemph` (75 µs) → `multiply_const` (volume, scaled from Hz to audio units by `1/75 000`) → `audio.sink` at 48 kHz with `ok_to_block = False`. Audio is mono (L+R). |
+| Audio | MPX → low-pass FIR `firdes.low_pass_2(1, 400e3, 15e3, 4e3, 60, WIN_KAISER)` (**15 kHz**, transition 4 kHz, 60 dB), at 400 kS/s (removes pilot, stereo and RDS) → rational resampler 400 k → 48 k (interpolation 3, decimation 25) → `analog.fm_deemph` (75 µs) → `multiply_const` (volume, scaled from Hz to audio units by `1/75 000`) → `audio.sink` at 48 kHz with `ok_to_block = False`. Audio is mono (L+R). |
 | Pilot | none in phase 1 |
 
 Window validity for aggregation: a window is valid when none of `startup`, `phase_near_wrap`, `nonfinite` is set.
@@ -294,6 +298,10 @@ windows; values are run-to-date unless noted):
 
 `fm_records` takes the run-to-date values of the last `source_status` of a block for the record fields, and sets the
 block flags `overflow` (the count grew during the block) and `loop_boundary` (any interval of the block had it).
+
+**`record_block`**, every block (`fm_records`, after writing the block's lines): `block_index` (u32) and `records`
+(list of the record objects of section 13 for that block, the same content as the lines written). It feeds the
+measurement table of the panel.
 
 **`demod_window`**, every 20 ms (`fm_demod`, enabled only):
 
@@ -464,6 +472,7 @@ The values above are illustrative.
 | Demod rate | 400 000 | S/s | demod |
 | Demod FIR cutoff | 115 000 | Hz | demod |
 | Demod FIR transition | 30 000 | Hz | demod |
+| FIR design (channel and audio) | `low_pass_2`, Kaiser, 60 dB stopband | | demod |
 | Demod window | 8000 (20 ms) | samples | demod |
 | Retune discard | 20 000 (50 ms) | samples | demod |
 | Startup windows | 2 | windows | demod |
@@ -478,11 +487,14 @@ The values above are illustrative.
 | De-emphasis | 75 | µs | demod audio |
 | Audio rate | 48 000 | Hz | demod audio |
 | Records schema | 1 | | records, summary |
-| Stations file | `manizales_stations.json` (flow folder) | path | records, panel |
+| Stations file | `manizales_stations.json` (flow folder) | path | records, panel, PSD (display line "licensed not detected") |
+| Database repository | `https://raw.githubusercontent.com/dramirezbe/DataBase-IQ-FM-88MHz-108MHz/main/` | URL | source (database) |
+| Database cache | `runs/inputs/` (flow folder) | path | source (database) |
 | Run folder | `--work`, default `runs/<run_id>/` | path | records |
 | Run id / start UTC | set by `fm_records` at start (section 2) | | records, summary |
 | `--synth-gain` | 0 (default) | dB | source (synth) |
-| Synth ripple | ±3, period 1 500 000 | dB, Hz | source (synth) |
+| Synth ripple | ±1, period 1 500 000 | dB, Hz | source (synth) |
+| Synth floor | −60 (effective ≈ −59.6 with int8 noise) | dBFS per 200 kHz | source (synth) |
 | Synth DC | 0.01 + 0.005j | full scale | source (synth) |
 
 ## 16. Operator panel (Qt, display only)
@@ -498,7 +510,7 @@ No verdicts are shown; only measurements next to references.
 | Station chooser | `qtgui` chooser built from `manizales_stations.json` at start, labels `"99.7 HJB65"`, sorted by frequency, plus `"manual"`. With `"manual"`, the frequency comes from a `qtgui` entry in MHz (100 kHz step). The demod frequency must be a usable position (section 2). |
 | Demod controls | on/off (default off), volume 0…1 (default 0.5) |
 | Deviation trace | `qtgui.time_sink_f` of the window `p99_hz` (and `peak_hz`), with a constant 75 000 Hz reference line |
-| Measurement table | Qt table refreshed every block (`psd_block`, `demod_window` aggregates): `freq_mhz`, call sign or `unlisted`, detection %, channel power, margin, OBW and status, `dev_p99_hz`, `dev_offset_hz`, `dev_status`. Rows: the same positions as `records.ndjson`. |
+| Measurement table | Qt table in `fm_full`, refreshed by each `record_block` message from `fm_records` (it never aggregates by itself): `freq_mhz`, call sign or `unlisted`, detection %, channel power, margin, OBW and status, `dev_p99_hz`, `dev_offset_hz`, `dev_status`. Rows: the same positions as `records.ndjson`. |
 
 ## 17. Out of scope in phase 1
 
@@ -531,3 +543,5 @@ No verdicts are shown; only measurements next to references.
 | Window flags vs plan gate | plan: "no `startup` / `phase_near_wrap`; else `invalid`" | flagged windows are dropped; the block is `ok` if at least one valid window remains | Per-window flags, per-block result |
 | Edge-position floor | not defined | computed for display; edge positions are never detected, so OBW is `not_measured` and the demod refuses them | Floor is useful in the plots |
 | Stream tags for time | not defined | `t_samples` and `loop_boundary` tags from `fm_source` (section 2) | The demod branch can be off |
+| Synthetic floor and ripple | not defined | −60 dBFS per 200 kHz, ±1 dB ripple; truth includes the floor | Clear of int8 quantisation noise; ±3 dB crests would pass the 3 dB threshold |
+| `weak_peak` timing | "warn when the peak is below −20 dBFS" | evaluated per block on the run-to-date peak, not latched | Start-up samples must not flag the whole run |
