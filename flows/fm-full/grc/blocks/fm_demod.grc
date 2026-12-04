@@ -1,0 +1,585 @@
+options:
+  parameters:
+    author: ''
+    catch_exceptions: 'True'
+    category: '[fm-full]'
+    comment: ''
+    copyright: ''
+    description: 'fm-full demodulator (fm_demod): one station channelised from the 20 MS/s source, FM demodulated to MPX in Hz, 20 ms windows (p99, peak, offset) and 48 kHz mono audio; off = idle'
+    gen_cmake: 'On'
+    gen_linking: dynamic
+    generate_options: hb
+    hier_block_src_path: '.:'
+    id: fm_demod
+    max_nouts: '0'
+    output_language: python
+    placement: (0,0)
+    qt_qss_theme: ''
+    realtime_scheduling: ''
+    run_options: prompt
+    sample_rate: '20000000'
+    thread_safe_setters: ''
+    title: fm-full demodulator
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 10
+    rotation: 0
+    state: enabled
+
+blocks:
+- name: enabled
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Enabled
+    value: 'False'
+    type: bool
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 10
+    rotation: 0
+    state: enabled
+- name: freq_mhz
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Freq MHz
+    value: 99.7
+    type: float
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 110
+    rotation: 0
+    state: enabled
+- name: volume
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Volume
+    value: 0.5
+    type: float
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 210
+    rotation: 0
+    state: enabled
+- name: centre_hz
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Centre Hz
+    value: 97700000
+    type: int
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 310
+    rotation: 0
+    state: enabled
+- name: sample_rate
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Sample rate
+    value: 20000000
+    type: int
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 410
+    rotation: 0
+    state: enabled
+- name: core
+  id: epy_block
+  parameters:
+    _source_code: |
+      """fm_demod core: the channel (clock, gate, decimating channel filter, quadrature discriminator), the 20 ms
+      window block and the audio chain, as one hierarchical block. Built at run time by the factory blk.__new__;
+      GRC reads only the stub's ports. The GRC wrapper's setters are plain attributes, so a graph binds the runtime
+      setters once after construction: wrapper.set_enabled = wrapper.core.set_enabled (and the same for
+      set_freq_mhz and set_volume)."""
+      import math
+
+      import numpy as np
+      import pmt
+      from gnuradio import analog, blocks, gr
+      from gnuradio import filter as gr_filter
+
+      # The helper module is imported at run time only (GRC imports this file at design time).
+      lib = None
+
+
+      class Demod(gr.hier_block2):
+          """One complex input (source rate), three float outputs (audio, p99_hz, peak_hz per window) and the
+          demod_window message port. Every Python block is an attribute, so it lives as long as the block."""
+
+          def __init__(self, enabled, freq_mhz, volume, centre_hz, sample_rate):
+              gr.hier_block2.__init__(self, "fm-full demodulator", gr.io_signature(1, 1, gr.sizeof_gr_complex),
+                                      gr.io_signature(3, 3, gr.sizeof_float))
+              self.message_port_register_hier_out("demod_window")
+              self.centre_hz = float(centre_hz)
+              self.fs = float(sample_rate)
+              self.mpx_rate = self.fs / lib.DECIM
+              problem = lib.freq_problem(freq_mhz, self.centre_hz)
+              if problem:
+                  lib.refuse(f"demod frequency {freq_mhz} MHz: {problem}")
+
+              self.pre = blocks.copy(gr.sizeof_gr_complex)                  # ungated fan-out of the input
+              self.clock = lib.Clock()                                      # reads t_samples tags, always on
+              self.gate = blocks.copy(gr.sizeof_gr_complex)                 # off = nothing downstream runs
+              # Overlap-save FFT form of the same decimating channel filter (same taps): the direct FIR needs about
+              # 2 GMAC/s at 20 MS/s input for 1819 taps.
+              self.xlate = gr_filter.freq_xlating_fft_filter_ccc(lib.DECIM, [complex(t) for t in lib.channel_taps(self.fs)],
+                                                                 0.0, self.fs)
+              self.quad = analog.quadrature_demod_cf(self.mpx_rate / (2 * math.pi))
+              self.win = lib.Window()
+              self.audio_lpf = gr_filter.fir_filter_fff(1, lib.audio_taps(self.mpx_rate))
+              self.resamp = gr_filter.rational_resampler_fff(lib.RESAMP_INTERP, lib.RESAMP_DECIM)
+              self.deemph = analog.fm_deemph(lib.AUDIO_RATE, lib.DEEMPH_TAU_S)
+              self.level = blocks.multiply_const_ff(0.0)
+
+              self.connect(self, self.pre)
+              self.connect(self.pre, self.clock)
+              self.connect(self.pre, self.gate, self.xlate, self.quad)
+              self.connect(self.quad, self.win)
+              self.connect(self.quad, self.audio_lpf, self.resamp, self.deemph, self.level)
+              self.connect((self.win, 0), (self, 1))
+              self.connect((self.win, 1), (self, 2))
+              self.connect(self.level, (self, 0))
+              self.msg_connect(self.win, "demod_window", self, "demod_window")
+
+              self.enabled = False
+              self.current_freq_mhz = None
+              self.volume = 0.0
+              self.gate.set_enabled(False)
+              self._apply_freq(freq_mhz)
+              self.set_volume(volume)
+              self.set_enabled(enabled)
+
+          def _apply_freq(self, freq_mhz):
+              """Set the channel to freq_mhz if it is a usable position; otherwise print and keep the old one."""
+              problem = lib.freq_problem(freq_mhz, self.centre_hz)
+              if problem:
+                  print(f"warning: fm_demod: {freq_mhz} MHz refused ({problem}); keeping "
+                        f"{self.current_freq_mhz} MHz", flush=True)
+                  return False
+              f = round(float(freq_mhz), 1)
+              self.xlate.set_center_freq(f * 1e6 - self.centre_hz)
+              self.current_freq_mhz = f
+              self.win.freq_mhz = f
+              return True
+
+          def set_freq_mhz(self, freq_mhz):
+              if not self._apply_freq(freq_mhz):
+                  return
+              if self.enabled:
+                  self.win.request_retune()
+
+          def set_enabled(self, on):
+              on = bool(on)
+              if on == self.enabled:
+                  return
+              if on:
+                  self.win.request_start(self.clock.now_t())
+                  self.gate.set_enabled(True)
+              else:
+                  self.gate.set_enabled(False)
+              self.enabled = on
+
+          def set_volume(self, volume):
+              self.volume = min(1.0, max(0.0, float(volume)))
+              self.level.set_k(self.volume / lib.DEVIATION_FULL_SCALE_HZ)
+
+
+      class blk(gr.sync_block):
+          """Design-time stub: GRC reads the ports from here. At run time __new__ returns the hierarchical demod."""
+
+          def __new__(cls, enabled=False, freq_mhz=None, volume=0.5, centre_hz=97700000, sample_rate=20000000):
+              if freq_mhz is None:
+                  return super().__new__(cls)
+              global lib
+              import fm_demod_lib
+              lib = fm_demod_lib
+              return Demod(enabled, freq_mhz, volume, centre_hz, sample_rate)
+
+          def __init__(self, enabled=False, freq_mhz=None, volume=0.5, centre_hz=97700000, sample_rate=20000000):
+              super().__init__("fm_demod", in_sig=[np.complex64], out_sig=[np.float32, np.float32, np.float32])
+              self.message_port_register_out(pmt.intern("demod_window"))
+    enabled: enabled
+    freq_mhz: freq_mhz
+    volume: volume
+    centre_hz: centre_hz
+    sample_rate: sample_rate
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 300
+    - 300
+    rotation: 0
+    state: enabled
+- name: lib
+  id: epy_module
+  parameters:
+    alias: ''
+    comment: ''
+    source_code: |
+      """Helpers of fm_demod: constants, the input checks (usable zone, 100 kHz raster), the filter taps, the clock
+      that follows the source time from the t_samples tags, and the 20 ms window block (p99, peak, offset, flags and
+      the demod_window message). Per-sample work is in GNU Radio blocks; Python sees the 400 kS/s stream only in the
+      window block, one numpy call per 20 ms window."""
+      import math
+
+      import numpy as np
+      import pmt
+      from gnuradio import gr
+      from gnuradio.filter import firdes
+      from gnuradio.fft import window as gr_window
+
+      DECIM = 50                          # 20 MS/s -> 400 kS/s
+      CHANNEL_CUTOFF_HZ = 115_000.0       # channel FIR (contracts section 10, as fm-deviation)
+      CHANNEL_TRANSITION_HZ = 30_000.0
+      AUDIO_CUTOFF_HZ = 15_000.0          # audio FIR at 400 kS/s: removes pilot, stereo and RDS
+      AUDIO_TRANSITION_HZ = 4_000.0
+      AUDIO_RATE = 48_000
+      RESAMP_INTERP = 3                   # 400 kS/s -> 48 kS/s
+      RESAMP_DECIM = 25
+      DEEMPH_TAU_S = 75e-6
+      DEVIATION_FULL_SCALE_HZ = 75_000.0  # volume 1 gives audio 1.0 at a 75 kHz deviation
+      WINDOW = 8000                       # 20 ms at 400 kS/s
+      DISCARD = 20_000                    # 50 ms after a start or a retune
+      STARTUP_WINDOWS = 2
+      WRAP_LIMIT_HZ = 180_000.0
+      USABLE_HALF_HZ = 8_000_000
+
+
+      def refuse(message):
+          raise SystemExit(f"error: {message}")
+
+
+      def freq_problem(freq_mhz, centre_hz):
+          """None when freq_mhz is a usable position (100 kHz raster within 8 MHz of the centre), else the reason."""
+          try:
+              f = float(freq_mhz)
+          except (TypeError, ValueError):
+              return "not a number"
+          if not math.isfinite(f):
+              return "not finite"
+          steps = f * 10.0
+          if abs(steps - round(steps)) > 1e-6:
+              return "not on the 100 kHz raster"
+          if abs(round(f * 1e6) - centre_hz) > USABLE_HALF_HZ:
+              return "outside the usable zone (8 MHz either side of the centre)"
+          return None
+
+
+      def channel_taps(fs):
+          return firdes.low_pass_2(1.0, fs, CHANNEL_CUTOFF_HZ, CHANNEL_TRANSITION_HZ, 60, gr_window.WIN_KAISER)
+
+
+      def audio_taps(mpx_rate):
+          return firdes.low_pass_2(1.0, mpx_rate, AUDIO_CUTOFF_HZ, AUDIO_TRANSITION_HZ, 60, gr_window.WIN_KAISER)
+
+
+      def _dict(items):
+          msg = pmt.make_dict()
+          for key, value in items:
+              msg = pmt.dict_add(msg, pmt.intern(key), value)
+          return msg
+
+
+      class Clock(gr.sync_block):
+          """Sink at the source rate: reads the t_samples tags and never copies data. now_t() is the source sample
+          index of the last item seen: the last tag value plus the samples since that tag."""
+
+          def __init__(self):
+              gr.sync_block.__init__(self, "fm_demod clock", in_sig=[np.complex64], out_sig=None)
+              self.key_t = pmt.intern("t_samples")
+              self.set_min_noutput_items(8192)
+              self.last_value = 0
+              self.last_index = 0
+              self.end_index = 0
+
+          def work(self, input_items, output_items):
+              n = len(input_items[0])
+              start = self.nitems_read(0)
+              for tag in self.get_tags_in_window(0, 0, n, self.key_t):
+                  self.last_index = int(tag.offset)
+                  self.last_value = int(pmt.to_python(tag.value))
+              self.end_index = start + n
+              return n
+
+          def now_t(self):
+              return self.last_value + (self.end_index - self.last_index)
+
+
+      class Window(gr.basic_block):
+          """MPX (Hz, 400 kS/s) in. Per 8000 samples: d = mpx - mean, peak_hz, p99_hz, offset_hz = mean, flags
+          startup / phase_near_wrap / nonfinite / loop_boundary, and one demod_window message. The p99 and peak go
+          out as one item per window on the two float outputs (the trace). A start or a retune discards 20 000
+          samples and sets the next two windows to startup; a start also sets the time origin."""
+
+          def __init__(self):
+              gr.basic_block.__init__(self, "fm_demod window", in_sig=[np.float32], out_sig=[np.float32, np.float32])
+              self.message_port_register_out(pmt.intern("demod_window"))
+              self.key_loop = pmt.intern("loop_boundary")
+              self.set_min_noutput_items(WINDOW)
+              self.request = None
+              self.freq_mhz = 0.0
+              self.origin = 0.0
+              self.session_base = 0
+              self.buf = []
+              self.buf_len = 0
+              self.discard = 0
+              self.startup_left = 0
+              self.index = 0
+              self.loops = []
+              self.trace_p99 = []
+              self.trace_peak = []
+
+          def request_start(self, origin):
+              """A new session at the source index origin (enable from off); applied by the next work call."""
+              self.request = ("start", float(origin))
+
+          def request_retune(self):
+              """A retune within the session; a pending start is kept (it already discards and resets)."""
+              if self.request is None:
+                  self.request = ("retune", 0.0)
+
+          def forecast(self, noutput_items, ninputs):
+              # One call per 8000 inputs at least: large calls keep the Python overhead off the 400 kS/s path.
+              return [WINDOW] * ninputs
+
+          def general_work(self, input_items, output_items):
+              x = input_items[0]
+              n = len(x)
+              base = self.nitems_read(0)
+              for tag in self.get_tags_in_window(0, 0, n, self.key_loop):
+                  self.loops.append(int(tag.offset))
+              if self.request is not None:
+                  kind, origin = self.request
+                  self.request = None
+                  if kind == "start":
+                      self.origin = origin
+                      self.session_base = base
+                  self.buf, self.buf_len = [], 0
+                  self.discard = DISCARD
+                  self.startup_left = STARTUP_WINDOWS
+              pos = 0
+              while pos < n:
+                  if self.discard:
+                      k = min(self.discard, n - pos)
+                      self.discard -= k
+                      pos += k
+                      continue
+                  take = min(WINDOW - self.buf_len, n - pos)
+                  self.buf.append(x[pos:pos + take])
+                  self.buf_len += take
+                  pos += take
+                  if self.buf_len == WINDOW:
+                      self._window(np.concatenate(self.buf).astype(np.float64), base + pos)
+                      self.buf, self.buf_len = [], 0
+              self.consume(0, n)
+              k = min(len(output_items[0]), len(self.trace_p99))
+              output_items[0][:k] = self.trace_p99[:k]
+              output_items[1][:k] = self.trace_peak[:k]
+              del self.trace_p99[:k]
+              del self.trace_peak[:k]
+              return k
+
+          def _window(self, x, end_abs):
+              start_abs = end_abs - WINDOW
+              loop = any(start_abs <= o < end_abs for o in self.loops)
+              self.loops = [o for o in self.loops if o >= start_abs]
+              # Source time at the window end: origin + 50 x (400 kS/s samples since the session start).
+              t_end = int(round(self.origin + DECIM * (end_abs - self.session_base)))
+              mean = float(np.mean(x))
+              dev = np.abs(x - mean)
+              peak = float(np.max(dev))
+              p99 = float(np.percentile(dev, 99))
+              near = bool(np.any(np.abs(x) >= WRAP_LIMIT_HZ))
+              nonfinite = not bool(np.all(np.isfinite(x)))
+              startup = self.startup_left > 0
+              if startup:
+                  self.startup_left -= 1
+              self.trace_p99.append(p99)
+              self.trace_peak.append(peak)
+              msg = _dict([
+                  ("window", pmt.from_uint64(self.index)),
+                  ("t_samples", pmt.from_uint64(max(t_end, 0))),
+                  ("freq_mhz", pmt.from_double(float(self.freq_mhz))),
+                  ("peak_hz", pmt.from_double(peak)),
+                  ("p99_hz", pmt.from_double(p99)),
+                  ("offset_hz", pmt.from_double(mean)),
+                  ("startup", pmt.from_bool(startup)),
+                  ("phase_near_wrap", pmt.from_bool(near)),
+                  ("nonfinite", pmt.from_bool(nonfinite)),
+                  ("loop_boundary", pmt.from_bool(loop)),
+              ])
+              self.message_port_pub(pmt.intern("demod_window"), msg)
+              self.index += 1
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 500
+    rotation: 0
+    state: enabled
+- name: iq
+  id: pad_source
+  parameters:
+    alias: ''
+    comment: ''
+    label: in
+    num_streams: '1'
+    optional: 'False'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 100
+    - 300
+    rotation: 0
+    state: enabled
+- name: audio
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: audio
+    num_streams: '1'
+    optional: 'False'
+    type: float
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 600
+    - 300
+    rotation: 0
+    state: enabled
+- name: p99
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: p99_hz
+    num_streams: '1'
+    optional: 'False'
+    type: float
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 600
+    - 380
+    rotation: 0
+    state: enabled
+- name: peak
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: peak_hz
+    num_streams: '1'
+    optional: 'False'
+    type: float
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 600
+    - 460
+    rotation: 0
+    state: enabled
+- name: demod_window
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: demod_window
+    num_streams: '1'
+    optional: 'False'
+    type: message
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 600
+    - 540
+    rotation: 0
+    state: enabled
+connections:
+- - iq
+  - '0'
+  - core
+  - '0'
+- - core
+  - '0'
+  - audio
+  - '0'
+- - core
+  - '1'
+  - p99
+  - '0'
+- - core
+  - '2'
+  - peak
+  - '0'
+- - core
+  - demod_window
+  - demod_window
+  - in
+metadata:
+  file_format: 1
