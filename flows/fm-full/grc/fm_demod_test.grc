@@ -1,0 +1,521 @@
+options:
+  parameters:
+    author: ''
+    catch_exceptions: 'True'
+    category: '[fm-full]'
+    comment: ''
+    copyright: ''
+    description: 'fm_demod test graph: fm_source to fm_demod with the Qt panel (station chooser, manual entry, ON/OFF, volume, deviation trace) and the audio sink'
+    gen_cmake: 'On'
+    gen_linking: dynamic
+    generate_options: qt_gui
+    hier_block_src_path: '.:'
+    id: fm_demod_test
+    max_nouts: '0'
+    output_language: python
+    placement: (0,0)
+    qt_qss_theme: ''
+    realtime_scheduling: ''
+    run_options: prompt
+    sample_rate: '20000000'
+    thread_safe_setters: ''
+    title: fm_demod test
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 8
+    - 8
+    rotation: 0
+    state: enabled
+
+blocks:
+- name: snip
+  id: snippet
+  parameters:
+    alias: ''
+    code: 'cli.main(sys.argv[1:])
+
+      '
+    comment: ''
+    priority: '0'
+    section: init_before_blocks
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 100
+    rotation: 0
+    state: enabled
+- name: bind
+  id: snippet
+  parameters:
+    alias: ''
+    code: 'self.dm.set_enabled = self.dm.core.set_enabled
+
+      self.dm.set_freq_mhz = self.dm.core.set_freq_mhz
+
+      self.dm.set_volume = self.dm.core.set_volume
+
+      '
+    comment: ''
+    priority: '0'
+    section: main_after_init
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 150
+    rotation: 0
+    state: enabled
+- name: cli
+  id: epy_module
+  parameters:
+    alias: ''
+    comment: ''
+    source_code: |
+      """Graph profile of fm_demod_test: command line, run folder, the source parameters and the station list
+      of the panel. Used by the Python Snippet before the flowgraph is built."""
+      import argparse
+      import json
+      from datetime import datetime, timezone
+      from pathlib import Path
+
+      _HERE = Path(globals().get("__file__") or Path.cwd()).resolve()
+      FLOW_ROOT = _HERE.parents[1] if globals().get("__file__") else Path.cwd()
+      FS = 20_000_000
+      _P = {}
+
+
+      def parse(argv):
+          p = argparse.ArgumentParser(prog="fm_demod_test", description="fm_demod test graph (Qt)")
+          mode = p.add_mutually_exclusive_group(required=True)
+          mode.add_argument("--real", dest="mode", action="store_const", const="hackrf",
+                            help="HackRF One (exclusive access; never run by the tests)")
+          mode.add_argument("--synth", dest="mode", action="store_const", const="synth",
+                            help="synthetic FM stations with known truth")
+          mode.add_argument("--database", dest="mode", action="store_const", const="database",
+                            help="looped replay of a database SigMF capture")
+          p.add_argument("--capture", type=int, default=1, help="database capture 1..19 (default 1)")
+          p.add_argument("--meta", type=Path, help="local .sigmf-meta (database only)")
+          p.add_argument("--work", type=Path, help="run folder (default runs/<run_id>)")
+          p.add_argument("--amp", type=int, default=None, help="RF amplifier 0 or 14 dB (--real; default 14)")
+          p.add_argument("--lna", type=int, default=None, help="LNA 0..40 step 8 (--real; default 32)")
+          p.add_argument("--vga", type=int, default=None, help="VGA 0..62 step 2 (--real; default 20)")
+          p.add_argument("--synth-gain", dest="synth_gain", type=float, default=None,
+                         help="synthetic gain in dB before quantisation (--synth; default 0)")
+          p.add_argument("--seconds", type=float, default=None, help="finite run (default: until closed)")
+          a = p.parse_args(argv)
+          if a.mode != "database" and a.meta is not None:
+              p.error("--meta only applies to --database")
+          if a.mode != "hackrf" and (a.amp is not None or a.lna is not None or a.vga is not None):
+              p.error("--amp, --lna and --vga only apply to --real")
+          if a.mode != "synth" and a.synth_gain is not None:
+              p.error("--synth-gain only applies to --synth")
+          if a.seconds is not None and not a.seconds > 0:
+              p.error("--seconds must be positive")
+          return a
+
+
+      def main(argv):
+          a = parse(argv)
+          run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S") + "_" + a.mode
+          work = (a.work if a.work else FLOW_ROOT / "runs" / run_id).resolve()
+          work.mkdir(parents=True, exist_ok=True)
+          if a.mode == "hackrf":
+              gains = dict(amp_db=14 if a.amp is None else a.amp, lna_db=32 if a.lna is None else a.lna,
+                           vga_db=20 if a.vga is None else a.vga)
+          else:
+              gains = dict(amp_db=None, lna_db=None, vga_db=None)
+          _P.clear()
+          _P.update(dict(
+              source={"hackrf": "hackrf", "synth": "synth", "database": "database"}[a.mode],
+              meta=str(a.meta.resolve()) if a.meta else "", capture=a.capture,
+              synth_gain_db=0.0 if a.synth_gain is None else a.synth_gain,
+              work=str(work), seconds=a.seconds, **gains))
+          print(f"run: {work}", flush=True)
+
+
+      def params():
+          return dict(_P) if _P else dict(source="synth", meta="", capture=1, amp_db=14, lna_db=32, vga_db=20,
+                                          synth_gain_db=0.0, work="", seconds=None)
+
+
+      def capture_index():
+          return int(params()["capture"])
+
+
+      def head_samples():
+          s = params()["seconds"]
+          return 2 ** 62 if s is None else int(round(s * FS))
+
+
+      def stations():
+          """Licensed stations of manizales_stations.json, sorted by frequency (unique)."""
+          data = json.loads((FLOW_ROOT / "manizales_stations.json").read_text())
+          rows = sorted({(round(float(s["freq_mhz"]), 1), s["call_sign"]) for s in data["stations"]})
+          return rows
+
+
+      def station_values():
+          """Chooser values: the frequencies, then 0.0 for manual entry."""
+          return [f for f, _ in stations()] + [0.0]
+
+
+      def station_labels():
+          return [f"{f:.1f} {call}" for f, call in stations()] + ["manual"]
+    alias: ''
+    comment: ''
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 200
+    rotation: 0
+    state: enabled
+- name: station_mhz
+  id: variable_qtgui_chooser
+  parameters:
+    comment: ''
+    gui_hint: ''
+    label: Station
+    type: real
+    num_opts: '0'
+    options: cli.station_values()
+    labels: cli.station_labels()
+    value: 99.7
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 300
+    rotation: 0
+    state: enabled
+- name: manual_mhz
+  id: variable_qtgui_entry
+  parameters:
+    comment: ''
+    gui_hint: ''
+    label: Manual MHz
+    type: real
+    value: 99.7
+    entry_signal: editingFinished
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 400
+    rotation: 0
+    state: enabled
+- name: freq_sel
+  id: variable
+  parameters:
+    comment: ''
+    value: station_mhz if station_mhz > 0 else manual_mhz
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 500
+    rotation: 0
+    state: enabled
+- name: demod_on
+  id: variable_qtgui_check_box
+  parameters:
+    comment: ''
+    gui_hint: ''
+    label: Demod ON
+    type: bool
+    value: 'False'
+    'true': 'True'
+    'false': 'False'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 200
+    - 300
+    rotation: 0
+    state: enabled
+- name: volume
+  id: variable_qtgui_range
+  parameters:
+    comment: ''
+    gui_hint: ''
+    label: Volume
+    rangeType: float
+    value: 0.5
+    start: '0'
+    stop: '1'
+    step: '0.01'
+    widget: counter_slider
+    orient: QtCore.Qt.Horizontal
+    min_len: '200'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 200
+    - 400
+    rotation: 0
+    state: enabled
+- name: src
+  id: fm_source
+  parameters:
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    source: cli.params()['source']
+    meta: cli.params()['meta']
+    db_capture: cli.capture_index()
+    amp_db: cli.params()['amp_db']
+    lna_db: cli.params()['lna_db']
+    vga_db: cli.params()['vga_db']
+    synth_gain_db: cli.params()['synth_gain_db']
+    work: cli.params()['work']
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 300
+    - 100
+    rotation: 0
+    state: enabled
+- name: head
+  id: blocks_head
+  parameters:
+    alias: ''
+    comment: ''
+    num_items: cli.head_samples()
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 600
+    - 100
+    rotation: 0
+    state: enabled
+- name: dm
+  id: fm_demod
+  parameters:
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    enabled: demod_on
+    freq_mhz: freq_sel
+    volume: volume
+    centre_hz: '97700000'
+    sample_rate: '20000000'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 850
+    - 100
+    rotation: 0
+    state: enabled
+- name: ref
+  id: analog_sig_source_x
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    amp: '0'
+    freq: '0'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    offset: '75000'
+    phase: '0'
+    samp_rate: '50'
+    type: float
+    waveform: analog.GR_CONST_WAVE
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 850
+    - 300
+    rotation: 0
+    state: enabled
+- name: trace
+  id: qtgui_time_sink_x
+  parameters:
+    affinity: ''
+    alias: ''
+    alpha1: '1.0'
+    alpha2: '1.0'
+    alpha3: '1.0'
+    comment: ''
+    ctrlpanel: 'False'
+    entags: 'True'
+    grid: 'False'
+    label1: p99_hz
+    label2: peak_hz
+    label3: reference 75 kHz
+    legend: 'True'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    name: '"Deviation per 20 ms window"'
+    nconnections: '3'
+    size: '500'
+    srate: '50'
+    type: float
+    update_time: '0.10'
+    ylabel: Deviation
+    yunit: '"Hz"'
+    ymin: '-10000'
+    ymax: '110000'
+    autoscale: 'False'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1100
+    - 300
+    rotation: 0
+    state: enabled
+- name: audio_out
+  id: audio_sink
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    device_name: ''
+    ok_to_block: 'False'
+    num_inputs: '1'
+    samp_rate: '48000'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1100
+    - 100
+    rotation: 0
+    state: enabled
+- name: drop_status
+  id: epy_block
+  parameters:
+    _source_code: |
+      """Message sink of the test graph: the source_status messages are not shown here (the panel shows the
+      deviation only); the port is connected so that GNU Radio accepts the graph."""
+      import pmt
+      from gnuradio import gr
+
+
+      class blk(gr.basic_block):
+          def __init__(self):
+              gr.basic_block.__init__(self, "message drop", in_sig=None, out_sig=None)
+              self.message_port_register_in(pmt.intern("in"))
+              self.set_msg_handler(pmt.intern("in"), self.handle)
+
+          def handle(self, msg):
+              pass
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 600
+    - 300
+    rotation: 0
+    state: enabled
+- name: drop_window
+  id: epy_block
+  parameters:
+    _source_code: |
+      """Message sink of the test graph: the demod_window messages feed the trace only, not the console."""
+      import pmt
+      from gnuradio import gr
+
+
+      class blk(gr.basic_block):
+          def __init__(self):
+              gr.basic_block.__init__(self, "message drop", in_sig=None, out_sig=None)
+              self.message_port_register_in(pmt.intern("in"))
+              self.set_msg_handler(pmt.intern("in"), self.handle)
+
+          def handle(self, msg):
+              pass
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1100
+    - 500
+    rotation: 0
+    state: enabled
+connections:
+- - src
+  - '0'
+  - head
+  - '0'
+- - head
+  - '0'
+  - dm
+  - '0'
+- - dm
+  - '0'
+  - audio_out
+  - '0'
+- - dm
+  - '1'
+  - trace
+  - '0'
+- - dm
+  - '2'
+  - trace
+  - '1'
+- - ref
+  - '0'
+  - trace
+  - '2'
+- - src
+  - source_status
+  - drop_status
+  - in
+- - dm
+  - demod_window
+  - drop_window
+  - in
+metadata:
+  file_format: 1
