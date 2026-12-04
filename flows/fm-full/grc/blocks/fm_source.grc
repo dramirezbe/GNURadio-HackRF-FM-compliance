@@ -237,13 +237,12 @@ blocks:
 
 
       def write_truth(cfg):
-          gain = 10 ** (cfg["synth_gain_db"] / 20)
           truth = {
               "centre_hz": lib.LIVE_CENTRE_HZ, "sample_rate_hz": lib.FS,
               "floor_dbfs_per_200khz": lib.SYNTH_FLOOR_DBFS,
               "floor_effective_dbfs_per_200khz": round(lib.effective_floor_dbfs(0.0), 3),
               "ripple_db": lib.SYNTH_RIPPLE_DB, "ripple_period_hz": lib.SYNTH_RIPPLE_PERIOD_HZ,
-              "dc": [lib.SYNTH_DC[0] * gain, lib.SYNTH_DC[1] * gain],
+              "dc": [lib.SYNTH_DC[0], lib.SYNTH_DC[1]],   # nominal, like levels and floor; apply synth_gain_db
               "synth_gain_db": cfg["synth_gain_db"],
               "stations": [dict(freq_mhz=f, level_dbfs=lvl, deviation_hz=dev * 1000, audio_hz=lib.SYNTH_AUDIO_HZ)
                            for f, lvl, dev in lib.SYNTH_STATIONS],
@@ -518,6 +517,8 @@ blocks:
           if (g.get("core:num_channels", 1) != 1 or len(caps) != 1 or caps[0].get("core:sample_start", 0)
                   or g.get("core:offset", 0) or g.get("core:trailing_bytes", 0) or caps[0].get("core:header_bytes", 0)):
               refuse("expected headerless single-channel ci8 IQ with one capture starting at sample zero")
+          if not Path(data).is_file():
+              refuse(f"the SigMF data file {Path(data).name} is missing beside the metadata")
           nbytes = Path(data).stat().st_size
           if nbytes == 0 or nbytes % 2:
               refuse("the IQ file is empty or ends with an incomplete I/Q pair")
@@ -593,6 +594,8 @@ blocks:
           def __init__(self, period=WINDOW):
               gr.sync_block.__init__(self, "fm_source stamp", in_sig=[np.complex64], out_sig=[np.complex64])
               self.set_tag_propagation_policy(gr.TPP_DONT)
+              self.set_output_multiple(1 << 16)      # large calls: the Python overhead per call caps the rate
+              self.set_min_output_buffer(1 << 18)
               self.period = int(period)
               self.key_loop = pmt.intern("loop_boundary")
               self.key_t = pmt.intern("t_samples")
@@ -684,7 +687,7 @@ blocks:
                   self._announce("weak_peak", f"run-to-date peak {self._peak_dbfs():.1f} dBFS is below -20 dBFS")
               msg = {
                   "t_samples": int(t), "clip_pct": clip_pct, "peak_dbfs": self._peak_dbfs(),
-                  "overflows": None, "dc_i": self.sum_i / samples, "dc_q": self.sum_q / samples,
+                  "overflows": None if cfg["source"] == "hackrf" else 0, "dc_i": self.sum_i / samples, "dc_q": self.sum_q / samples,
                   "loop_boundary": bool(loop), "amp_db": cfg["amp_db"], "lna_db": cfg["lna_db"],
                   "vga_db": cfg["vga_db"], "warnings": warnings, "centre_hz": cfg["centre_hz"],
                   "sample_rate_hz": FS, "source": cfg["source"], "source_detail": cfg["source_detail"],
