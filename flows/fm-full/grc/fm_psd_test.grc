@@ -215,6 +215,25 @@ blocks:
     - 100
     rotation: 0
     state: enabled
+- name: zone_marker
+  id: blocks_vector_source_x
+  parameters:
+    alias: ''
+    comment: 'Display only: edge zone (|offset| > 8 MHz) at -10 dBFS, the DC bin at 0 dBFS, -200 elsewhere'
+    repeat: 'True'
+    tags: '[]'
+    type: float
+    vector: '[(0.0 if k == 4096 else (-10.0 if abs((k - 4096) * 20e6 / 8192) > 8.0e6 else -200.0)) for k in range(8192)]'
+    vlen: '8192'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 700
+    - 300
+    rotation: 0
+    state: enabled
 - name: spectrum_view
   id: qtgui_vector_sink_f
   parameters:
@@ -232,7 +251,12 @@ blocks:
     average: 'False'
     ymin: '-120'
     ymax: '0'
-    nconnections: '4'
+    nconnections: '5'
+    label1: PSD
+    label2: local floor (per bin)
+    label3: floor + threshold (per bin)
+    label4: detected
+    label5: edge zone / DC marker
     update_time: '0.10'
     showports: 'False'
     gui_hint: ''
@@ -264,6 +288,11 @@ blocks:
     ymin: '-120'
     ymax: '0'
     nconnections: '5'
+    label1: channel power
+    label2: local floor
+    label3: floor + threshold
+    label4: detected
+    label5: licensed, not detected
     update_time: '0.10'
     showports: 'False'
     gui_hint: ''
@@ -402,6 +431,10 @@ connections:
   - '3'
   - spectrum_view
   - '3'
+- - zone_marker
+  - '0'
+  - spectrum_view
+  - '4'
 - - psd
   - '4'
   - detection_view

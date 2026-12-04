@@ -249,7 +249,7 @@ Field types: `u32`, `u64`, `f64`, `bool`, `str`, and vectors `f32[n]`, `bool[n]`
 |---|---|---|---|
 | `window` | u32 | | PSD window index since start |
 | `t_samples` | u64 | samples | source sample index at the window end |
-| `loop_boundary` | bool | | the window contains a database loop wrap |
+| `loop_boundary` | bool | | the window contains a database loop wrap; may be **one window late** (tag offsets are rounded through the vector chain). Display/diagnostic only: records take the block flag from `source_status` |
 | `freq_mhz` | f32[197] | MHz | position frequencies (section 4) |
 | `usable` | bool[197] | | usable zone (section 4) |
 | `channel_power_dbfs` | f32[197] | dBFS | section 5 |
@@ -545,3 +545,6 @@ No verdicts are shown; only measurements next to references.
 | Stream tags for time | not defined | `t_samples` and `loop_boundary` tags from `fm_source` (section 2) | The demod branch can be off |
 | Synthetic floor and ripple | not defined | −60 dBFS per 200 kHz, ±1 dB ripple; truth includes the floor | Clear of int8 quantisation noise; ±3 dB crests would pass the 3 dB threshold |
 | `weak_peak` timing | "warn when the peak is below −20 dBFS" | evaluated per block on the run-to-date peak, not latched | Start-up samples must not flag the whole run |
+| Late PSD loop flag | not defined | `psd_window.loop_boundary` may be one window late | GNU Radio rounds tag offsets through `stream_to_vector`/`integrate`; the flag gates nothing |
+| Finite-run hand-over | not defined | `fm_psd.recent_blocks` (last two `psd_block`, incl. the partial one) is read after `wait()` and deduplicated by `block_index` | Messages published near the end of a run, or from `stop()`, may not be delivered |
+| Equal stations 200 kHz apart | not defined | known limitation: one detection at the middle position | Channels of ±100 kHz overlap; the ANE does not assign 200 kHz spacing in one area |

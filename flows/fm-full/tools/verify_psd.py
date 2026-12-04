@@ -282,6 +282,13 @@ def print_database(out):
                     f"{extra}")
     wins = out["windows"]
     loops = sum(1 for w in wins if w.get("loop_boundary"))
+    # Contract §12: the PSD flag may be one window late (tag offsets are rounded by the vector chain).
+    flagged = sorted(w["window"] for w in wins if w.get("loop_boundary"))
+    length = out.get("file_samples", 26214400)
+    expected = [k * length // 1998848 for k in range(1, 50) if k * length < len(wins) * 1998848]
+    late_ok = len(flagged) == len(expected) and all(f - e in (0, 1) for f, e in zip(flagged, expected))
+    if not late_ok:
+        report("f.loop", False, f"loop windows {flagged} vs expected {expected} (same or one later)")
     detail = "; ".join(rows) if rows else "none"
     report("f", True, f"database capture 01 centre {out['centre'] / 1e6:.1f} MHz, {len(wins)} windows, "
            f"{loops} windows with a loop wrap; detected positions (informative): {detail}")

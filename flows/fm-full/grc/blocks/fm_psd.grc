@@ -365,6 +365,9 @@ blocks:
               self.window = 0
               self.block_index = 0
               self.stopped = False
+              self.last_block = None        # hand-over after wait(): see recent_blocks
+              self.recent_blocks = []       # last two emitted psd_block messages (messages near the end of a
+                                            # finite run may not be delivered); callers dedupe by block_index
               self._reset_block()
 
           def _reset_block(self):
@@ -497,7 +500,8 @@ blocks:
                   ("obw_khz", _f32(obw)),
                   ("obw_status", pmt.to_pmt(status)),
               ])
-              self.last_block = msg          # kept for callers that read the block after the run (see the report)
+              self.last_block = msg
+              self.recent_blocks = (self.recent_blocks + [msg])[-2:]
               self.message_port_pub(pmt.intern("psd_block"), msg)
               self.block_index += 1
               self._reset_block()
