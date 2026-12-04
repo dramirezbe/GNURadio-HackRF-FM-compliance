@@ -1,0 +1,759 @@
+options:
+  parameters:
+    author: ''
+    catch_exceptions: 'True'
+    category: '[fm-full]'
+    comment: ''
+    copyright: ''
+    description: 'fm-full source (fm_source): HackRF, SigMF replay or synthetic stations; DC removal, quality, stream tags, source_status'
+    gen_cmake: 'On'
+    gen_linking: dynamic
+    generate_options: hb
+    hier_block_src_path: '.:'
+    id: fm_source
+    max_nouts: '0'
+    output_language: python
+    placement: (0,0)
+    qt_qss_theme: ''
+    realtime_scheduling: ''
+    run_options: prompt
+    sample_rate: '20000000'
+    thread_safe_setters: ''
+    title: fm-full source
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 10
+    rotation: 0
+    state: enabled
+
+blocks:
+- name: source
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Source
+    value: 'synth'
+    type: str
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 10
+    rotation: 0
+    state: enabled
+- name: meta
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Meta
+    value: ''
+    type: str
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 110
+    rotation: 0
+    state: enabled
+- name: db_capture
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: DB capture
+    value: 1
+    type: int
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 210
+    rotation: 0
+    state: enabled
+- name: amp_db
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: AMP dB
+    value: 14
+    type: int
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 310
+    rotation: 0
+    state: enabled
+- name: lna_db
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: LNA dB
+    value: 32
+    type: int
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 410
+    rotation: 0
+    state: enabled
+- name: vga_db
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: VGA dB
+    value: 20
+    type: int
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 510
+    rotation: 0
+    state: enabled
+- name: synth_gain_db
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Synth gain dB
+    value: 0
+    type: float
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 610
+    rotation: 0
+    state: enabled
+- name: work
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Work
+    value: ''
+    type: str
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 710
+    rotation: 0
+    state: enabled
+- name: core
+  id: epy_block
+  parameters:
+    _source_code: |
+      """fm_source core: the selected source (HackRF, SigMF replay or synthetic) with the DC removal, the quality
+      statistics, the stream tags and the source_status message. Built at run time by the factory blk.__new__; GRC
+      reads only the stub's ports."""
+      import json
+      import math
+      import os
+      import sys
+      from datetime import datetime, timezone
+      from pathlib import Path
+
+      import numpy as np
+      import pmt
+      from gnuradio import blocks, analog, gr
+
+      # The helper module is imported at run time only (GRC imports this file at design time).
+      lib = None
+
+
+      def resolve(source, meta, capture, amp_db, lna_db, vga_db, synth_gain_db, work):
+          """Validate the parameters and return the source description (refuses bad input before any block exists)."""
+          if source not in ("hackrf", "synth", "database"):
+              lib.refuse("source must be hackrf, synth or database")
+          cfg = dict(source=source, amp_db=None, lna_db=None, vga_db=None, synth_gain_db=0.0, work=work,
+                     centre_hz=lib.LIVE_CENTRE_HZ, meta=None, capture=None)
+          if source != "synth" and float(synth_gain_db) != 0:
+              lib.refuse("--synth-gain only applies to --synth")
+          if source == "hackrf":
+              if amp_db not in (0, 14):
+                  lib.refuse("amp_db must be 0 or 14")
+              if lna_db not in range(0, 41, 8) or vga_db not in range(0, 63, 2):
+                  lib.refuse("gains: LNA 0-40 dB in steps of 8, VGA 0-62 dB in steps of 2")
+              cfg.update(amp_db=int(amp_db), lna_db=int(lna_db), vga_db=int(vga_db))
+              cfg["source_detail"] = json.dumps({})
+          elif source == "database":
+              if meta:
+                  meta_path = Path(meta).resolve()
+                  if meta_path.suffix != ".sigmf-meta":
+                      lib.refuse("--meta needs a .sigmf-meta file with its .sigmf-data beside it")
+                  pair = meta_path
+                  cfg["meta"] = str(meta_path)
+              else:
+                  if capture not in range(1, 20):
+                      lib.refuse("--capture must be 1 to 19")
+                  pair = lib.repository_pair(capture).resolve()
+                  cfg["capture"] = int(capture)
+              fs, centre, _ = lib.sigmf_check(pair, pair.with_suffix(".sigmf-data"))
+              cfg["centre_hz"] = centre
+              cfg["data"] = str(pair.with_suffix(".sigmf-data"))
+              cfg["source_detail"] = json.dumps({"capture": cfg["capture"], "meta": cfg["meta"]})
+          else:
+              if not work:
+                  lib.refuse("--work is required for --synth (synth_truth.json is written there)")
+              cfg["synth_gain_db"] = float(synth_gain_db)
+              cfg["source_detail"] = json.dumps({"synth_truth": str(Path(work).resolve() / "synth_truth.json")})
+          return cfg
+
+
+      def write_truth(cfg):
+          gain = 10 ** (cfg["synth_gain_db"] / 20)
+          truth = {
+              "centre_hz": lib.LIVE_CENTRE_HZ, "sample_rate_hz": lib.FS,
+              "floor_dbfs_per_200khz": lib.SYNTH_FLOOR_DBFS,
+              "floor_effective_dbfs_per_200khz": round(lib.effective_floor_dbfs(0.0), 3),
+              "ripple_db": lib.SYNTH_RIPPLE_DB, "ripple_period_hz": lib.SYNTH_RIPPLE_PERIOD_HZ,
+              "dc": [lib.SYNTH_DC[0] * gain, lib.SYNTH_DC[1] * gain],
+              "synth_gain_db": cfg["synth_gain_db"],
+              "stations": [dict(freq_mhz=f, level_dbfs=lvl, deviation_hz=dev * 1000, audio_hz=lib.SYNTH_AUDIO_HZ)
+                           for f, lvl, dev in lib.SYNTH_STATIONS],
+          }
+          path = Path(cfg["work"]) / "synth_truth.json"
+          path.parent.mkdir(parents=True, exist_ok=True)
+          path.write_text(json.dumps(truth, indent=2, allow_nan=False) + "\n")
+
+
+      def make_hackrf(hier, cfg):
+          lib.check_hackrf()
+          from gnuradio import soapy
+          try:
+              radio = soapy.source("driver=hackrf", "fc32", 1, "", "", [""], [""])
+          except RuntimeError as exc:
+              lib.refuse(f"could not open HackRF One through SoapySDR: {exc}")
+          radio.set_sample_rate(0, lib.FS)
+          radio.set_bandwidth(0, lib.BANDWIDTH_HZ)
+          radio.set_frequency(0, lib.LIVE_CENTRE_HZ)
+          radio.set_gain(0, "AMP", bool(cfg["amp_db"]))
+          radio.set_gain(0, "LNA", cfg["lna_db"])
+          radio.set_gain(0, "VGA", cfg["vga_db"])
+          return radio
+
+
+      def make_database(hier, cfg):
+          reader = blocks.file_source(2, cfg["data"], True)   # two bytes per int8 I/Q pair, looped
+          reader.set_begin_tag(pmt.intern("loop_boundary"))
+          convert = blocks.interleaved_char_to_complex(True, 128.0)
+          throttle = blocks.throttle(gr.sizeof_gr_complex, lib.FS, True)
+          hier.connect(reader, convert, throttle)
+          return throttle
+
+
+      def make_synth(hier, cfg):
+          gain = 10 ** (cfg["synth_gain_db"] / 20)
+          fs = float(lib.FS)
+          parts = []
+          for freq_mhz, level, dev_khz in lib.SYNTH_STATIONS:
+              f_rel = freq_mhz * 1e6 - lib.LIVE_CENTRE_HZ
+              audio = analog.sig_source_f(fs, analog.GR_SIN_WAVE, lib.SYNTH_AUDIO_HZ, 1.0, 0.0)
+              fm = analog.frequency_modulator_fc(2 * math.pi * dev_khz * 1000 / fs)
+              carrier = analog.sig_source_c(fs, analog.GR_SIN_WAVE, f_rel, 10 ** (level / 20), 0.0)
+              mul = blocks.multiply_vcc(1)
+              hier.connect(audio, fm)
+              hier.connect(fm, (mul, 0))
+              hier.connect(carrier, (mul, 1))
+              parts.append(mul)
+          floor = analog.noise_source_c(analog.GR_GAUSSIAN, lib.SYNTH_NOISE_SIGMA, 7)
+          shape = lib.ripple_fir_block()
+          hier.connect(floor, shape)
+          parts.append(shape)
+          total = parts[0]
+          for part in parts[1:]:
+              add = blocks.add_vcc(1)
+              hier.connect(total, (add, 0))
+              hier.connect(part, (add, 1))
+              total = add
+          dc = blocks.add_const_vcc((complex(*lib.SYNTH_DC),))
+          scale = blocks.multiply_const_vcc((gain,))
+          quant = blocks.complex_to_interleaved_char(False, 128.0)
+          pack = blocks.stream_to_vector(gr.sizeof_char, 2)
+          back = blocks.interleaved_char_to_complex(True, 128.0)
+          throttle = blocks.throttle(gr.sizeof_gr_complex, lib.FS, True)
+          hier.connect(total, dc, scale, quant, pack, back, throttle)
+          write_truth(cfg)
+          return throttle
+
+
+      class Source(gr.hier_block2):
+          """One complex output (DC removed, tagged) and the source_status message port."""
+
+          def __init__(self, source, meta, capture, amp_db, lna_db, vga_db, synth_gain_db, work):
+              gr.hier_block2.__init__(self, "fm_source", gr.io_signature(0, 0, 0),
+                                      gr.io_signature(1, 1, gr.sizeof_gr_complex))
+              self.message_port_register_hier_out("source_status")
+              cfg = resolve(source, meta, capture, amp_db, lna_db, vga_db, synth_gain_db, work)
+              self.cfg = cfg
+              if source == "hackrf":
+                  raw = make_hackrf(self, cfg)
+              elif source == "database":
+                  raw = make_database(self, cfg)
+              else:
+                  raw = make_synth(self, cfg)
+              print(f"source: {source} centre {cfg['centre_hz']} Hz, {lib.FS} S/s, {cfg['source_detail']}",
+                    flush=True)
+
+              # Raw statistics (before DC removal): clip count per frame, DC sums per frame.
+              c2f = blocks.complex_to_float(1)
+              self.connect(raw, c2f)
+              i_sum = blocks.integrate_ff(lib.FRAME, 1)
+              q_sum = blocks.integrate_ff(lib.FRAME, 1)
+              self.connect((c2f, 0), i_sum)
+              self.connect((c2f, 1), q_sum)
+              clip_i = self._clip_flag(c2f, 0)
+              clip_q = self._clip_flag(c2f, 1)
+              either = blocks.add_vff(1)
+              self.connect(clip_i, (either, 0))
+              self.connect(clip_q, (either, 1))
+              either_thr = blocks.threshold_ff(0.5, 0.5, 0)
+              self.connect(either, either_thr)
+              clip_sum = blocks.integrate_ff(lib.FRAME, 1)
+              self.connect(either_thr, clip_sum)
+
+              # DC removal, then peak of the DC-removed samples (max |x| per frame).
+              dc = blocks.correctiq()
+              self.connect(raw, dc)
+              mag = blocks.complex_to_mag(1)
+              vec = blocks.stream_to_vector(gr.sizeof_float, lib.FRAME)
+              peak = blocks.max_ff(lib.FRAME, 1)
+              self.connect(dc, mag, vec, peak)
+
+              self.stamp = lib.Stamp(lib.WINDOW)   # Python blocks are attributes: they live as long as the hier
+              self.connect(dc, self.stamp, self)
+
+              self.meter = lib.QualityMeter(cfg)
+              self.connect(i_sum, (self.meter, 0))
+              self.connect(q_sum, (self.meter, 1))
+              self.connect(clip_sum, (self.meter, 2))
+              self.connect(peak, (self.meter, 3))
+              self.msg_connect(self.meter, "status", self, "source_status")
+              # Python-side blocks (Stamp, QualityMeter) must outlive this method: the scheduler threads call into them.
+              self._keep = [raw, c2f, i_sum, q_sum, clip_i, clip_q, either, either_thr, clip_sum, dc, mag, vec, peak]
+
+          def _clip_flag(self, c2f, port):
+              absolute = blocks.abs_ff(1)
+              shifted = blocks.add_const_ff(-lib.CLIP_LEVEL)
+              flag = blocks.threshold_ff(-1e-30, -1e-30, 0)
+              self.connect((c2f, port), absolute, shifted, flag)
+              return flag
+
+
+      class blk(gr.sync_block):
+          """Design-time stub: GRC reads the ports from here. At run time __new__ returns the hierarchical source."""
+
+          def __new__(cls, source=None, meta="", db_capture=1, amp_db=14, lna_db=32, vga_db=20, synth_gain_db=0,
+                      work=""):
+              if source is None:
+                  return super().__new__(cls)
+              global lib
+              import fm_source_lib
+              lib = fm_source_lib
+              return Source(source, meta, db_capture, amp_db, lna_db, vga_db, synth_gain_db, work)
+
+          def __init__(self, source=None, meta="", db_capture=1, amp_db=14, lna_db=32, vga_db=20, synth_gain_db=0,
+                       work=""):
+              super().__init__("fm_source", in_sig=None, out_sig=[np.complex64])
+              self.message_port_register_out(pmt.intern("source_status"))
+    source: source
+    meta: meta
+    db_capture: db_capture
+    amp_db: amp_db
+    lna_db: lna_db
+    vga_db: vga_db
+    synth_gain_db: synth_gain_db
+    work: work
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 300
+    - 300
+    rotation: 0
+    state: enabled
+- name: lib
+  id: epy_module
+  parameters:
+    alias: ''
+    comment: ''
+    source_code: |
+      """Helpers of fm_source: constants, input refusal, the database cache, the synthetic floor filter and the two
+      stream blocks (tag stamp and quality meter). The stream blocks are native-rate pass-through or decimated: per
+      sample work is in GNU Radio blocks; Python sees one value per 8192 samples (the PSD frame) and one message per
+      PSD window."""
+      import hashlib
+      import json
+      import math
+      import os
+      import subprocess
+      import tempfile
+      from pathlib import Path
+
+      import numpy as np
+      import pmt
+      from gnuradio import gr
+      from gnuradio import filter as gr_filter
+
+      FS = 20_000_000
+      LIVE_CENTRE_HZ = 97_700_000
+      BANDWIDTH_HZ = 20_000_000
+      FRAME = 8192                      # PSD frame (samples)
+      FRAMES_PER_WINDOW = 244           # frames per PSD window
+      WINDOW = FRAME * FRAMES_PER_WINDOW  # 1 998 848 samples = 0.09994240 s
+      BLOCK_WINDOWS = 100
+      CLIP_LEVEL = 0.99
+      WEAK_DBFS = -20.0
+      DATA_TYPES = ("ci8", "ci8_le", "ci8_be")
+      RAW = "https://raw.githubusercontent.com/dramirezbe/DataBase-IQ-FM-88MHz-108MHz/main"
+
+      # Synthetic source (contracts section 2)
+      SYNTH_FLOOR_DBFS = -60.0          # added noise, per 200 kHz, at the ripple mean
+      SYNTH_RIPPLE_DB = 1.0
+      SYNTH_RIPPLE_PERIOD_HZ = 1_500_000.0
+      SYNTH_DC = (0.01, 0.005)
+      SYNTH_AUDIO_HZ = 1000.0
+      SYNTH_STATIONS = (                # (MHz, level dBFS, peak deviation kHz)
+          (91.7, -20.0, 75), (95.7, -30.0, 50), (99.7, -40.0, 75), (101.2, -35.0, 50),
+          (101.7, -45.0, 50), (103.7, -52.0, 50), (105.7, -45.0, 50),
+      )
+      SYNTH_NOISE_SIGMA = 0.01          # complex noise E|n|^2 = 1e-4 -> -60 dBFS per 200 kHz with |H|^2 = 10^(r/10)
+      SYNTH_FIR_TAPS = 257
+      SYNTH_FIR_GRID = 4096
+
+      FLOW_ROOT = Path(__file__).resolve().parents[1] if globals().get("__file__") else Path.cwd()
+      INPUTS = FLOW_ROOT / "runs" / "inputs"
+
+
+      def refuse(message):
+          raise SystemExit(f"error: {message}")
+
+
+      def quantisation_floor_dbfs():
+          """int8 quantisation noise per 200 kHz (uniform error of step 1/128 in I and Q)."""
+          total = 2 * (1 / 128) ** 2 / 12
+          return 10 * math.log10(total * 200e3 / FS)
+
+
+      def ripple_db(f_rel_hz):
+          return SYNTH_RIPPLE_DB * math.sin(2 * math.pi * f_rel_hz / SYNTH_RIPPLE_PERIOD_HZ)
+
+
+      def floor_dbfs(f_rel_hz):
+          """Added-noise floor per 200 kHz at a baseband offset (dBFS), without quantisation."""
+          return SYNTH_FLOOR_DBFS + ripple_db(f_rel_hz)
+
+
+      def effective_floor_dbfs(f_rel_hz):
+          """Floor per 200 kHz including the int8 quantisation (linear sum)."""
+          q = 10 ** (quantisation_floor_dbfs() / 10)
+          return 10 * math.log10(10 ** (floor_dbfs(f_rel_hz) / 10) + q)
+
+
+      def ripple_taps():
+          """Complex FIR whose amplitude response is 10^(r/20), r = ripple in dB (power 10^(r/10)), phase 0 at the
+          centre. Designed once by frequency sampling."""
+          f = np.fft.fftfreq(SYNTH_FIR_GRID, d=1.0 / FS)
+          r = SYNTH_RIPPLE_DB * np.sin(2 * np.pi * f / SYNTH_RIPPLE_PERIOD_HZ)
+          h = np.fft.fftshift(np.fft.ifft(10 ** (r / 20)))
+          mid = SYNTH_FIR_GRID // 2
+          half = SYNTH_FIR_TAPS // 2
+          return [complex(v) for v in h[mid - half: mid + half + 1]]
+
+
+      def digest(path, algo="sha256"):
+          with open(path, "rb") as f:
+              return hashlib.file_digest(f, algo).hexdigest()
+
+
+      def sigmf_check(meta, data):
+          """Return (sample_rate, centre_hz, samples) of a headerless ci8 SigMF pair, or refuse it."""
+          m = json.loads(Path(meta).read_text())
+          g, caps = m["global"], m["captures"]
+          datatype = g.get("core:datatype")
+          if datatype not in DATA_TYPES:
+              refuse(f"datatype {datatype!r} is refused; the source needs ci8 (ci8_le and ci8_be are accepted)")
+          if (g.get("core:num_channels", 1) != 1 or len(caps) != 1 or caps[0].get("core:sample_start", 0)
+                  or g.get("core:offset", 0) or g.get("core:trailing_bytes", 0) or caps[0].get("core:header_bytes", 0)):
+              refuse("expected headerless single-channel ci8 IQ with one capture starting at sample zero")
+          nbytes = Path(data).stat().st_size
+          if nbytes == 0 or nbytes % 2:
+              refuse("the IQ file is empty or ends with an incomplete I/Q pair")
+          if g.get("hackrf:trace_length_bytes", nbytes) != nbytes:
+              refuse("the file length does not match the HackRF metadata")
+          if g.get("core:sha512") and g["core:sha512"].lower() != digest(data, "sha512"):
+              refuse("the SigMF SHA-512 does not match")
+          fs = int(g["core:sample_rate"])
+          if fs != FS:
+              refuse(f"sample rate {fs} S/s is refused; the source needs 20000000 S/s")
+          centre = int(caps[0]["core:frequency"])
+          if centre % 100_000:
+              refuse(f"centre {centre} Hz is not a multiple of 100 kHz")
+          return fs, centre, nbytes // 2
+
+
+      def repository_pair(capture):
+          """Cached recording in runs/inputs/; the missing files are downloaded and verified before use."""
+          stem = f"{capture:02d}_98MHz_20Ms_L16dB_G16dB_NoAmp"
+          INPUTS.mkdir(parents=True, exist_ok=True)
+          meta, data = INPUTS / f"{stem}.sigmf-meta", INPUTS / f"{stem}.sigmf-data"
+          if meta.is_file() and data.is_file():
+              return meta
+          try:
+              with tempfile.TemporaryDirectory(prefix=".download-", dir=INPUTS) as scratch:
+                  staged = {}
+                  for target in (meta, data):
+                      if not target.is_file():
+                          dest = Path(scratch) / target.name
+                          subprocess.run(["curl", "-fL", "-sS", "--connect-timeout", "8", "--max-time", "150",
+                                          "-o", str(dest), f"{RAW}/{target.name}"], check=True)
+                          staged[target] = dest
+                  sigmf_check(staged.get(meta, meta), staged.get(data, data))
+                  for target, dest in staged.items():
+                      dest.replace(target)
+          except (OSError, subprocess.CalledProcessError) as exc:
+              refuse(f"could not obtain the SigMF pair {stem} ({exc}); copy it to {INPUTS} or pass --meta")
+          return meta
+
+
+      def check_hackrf():
+          """Probe in a subprocess: an unavailable device can abort the Soapy driver."""
+          import subprocess as sp
+          import sys
+          probe = """
+      try:
+          import resource
+          resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+      except ImportError:
+          pass
+      from gnuradio import soapy
+      device = soapy.source("driver=hackrf", "fc32", 1, "", "", [""], [""])
+      del device
+      """
+          try:
+              result = sp.run([sys.executable, "-c", probe], capture_output=True, timeout=8)
+          except sp.TimeoutExpired as exc:
+              raise SystemExit("error: SoapySDR did not respond while probing for a HackRF One") from exc
+          if result.returncode:
+              refuse("could not open HackRF One through SoapySDR (check SoapySDRUtil --find=driver=hackrf; "
+                     "close gqrx)")
+
+
+      def ripple_fir_block():
+          return gr_filter.fft_filter_ccc(1, ripple_taps())
+
+
+      class Stamp(gr.sync_block):
+          """Pass-through that writes the t_samples tag at every PSD window start (absolute, from 0) and
+          re-emits loop_boundary tags of database replays (the tag at sample 0 is the first loop, not a wrap).
+          The copy is one vector assignment per call; propagation is off so only these tags leave the block."""
+
+          def __init__(self, period=WINDOW):
+              gr.sync_block.__init__(self, "fm_source stamp", in_sig=[np.complex64], out_sig=[np.complex64])
+              self.set_tag_propagation_policy(gr.TPP_DONT)
+              self.period = int(period)
+              self.key_loop = pmt.intern("loop_boundary")
+              self.key_t = pmt.intern("t_samples")
+
+          def work(self, input_items, output_items):
+              x = input_items[0]
+              n = len(x)
+              start = self.nitems_read(0)
+              output_items[0][:n] = x
+              for tag in self.get_tags_in_window(0, 0, n, self.key_loop):
+                  if tag.offset > 0:
+                      self.add_item_tag(0, tag.offset, self.key_loop, tag.value)
+              first = -(-start // self.period) * self.period
+              for off in range(first, start + n, self.period):
+                  self.add_item_tag(0, off, self.key_t, pmt.from_uint64(off))
+              return n
+
+
+      class QualityMeter(gr.sync_block):
+          """Sink for the four decimated streams of the source: per PSD frame (8192 samples) the sums of I and Q
+          of the raw samples, the clip count (|I| or |Q| >= 0.99) and the peak |x| of the DC-removed samples. The
+          loop_boundary tags travel on the I-sum stream (one item per frame). One source_status message per
+          PSD window goes out on the port 'status'."""
+
+          def __init__(self, cfg):
+              gr.sync_block.__init__(self, "fm_source quality", in_sig=[np.float32] * 4, out_sig=None)
+              self.cfg = dict(cfg)
+              self.message_port_register_out(pmt.intern("status"))
+              self.frames = 0
+              self.sum_i = 0.0
+              self.sum_q = 0.0
+              self.clip = 0.0
+              self.peak = 0.0
+              self.window_loop = False
+              self.loop_seen = False
+              self.weak = False
+              self.printed = set()
+
+          def work(self, input_items, output_items):
+              i_sum, q_sum, clip, peak = input_items
+              n = len(i_sum)
+              base = self.nitems_read(0)
+              loop_offsets = [t.offset for t in self.get_tags_in_window(0, 0, n, pmt.intern("loop_boundary"))
+                              if t.offset > 0]
+              k = 0
+              while k < n:
+                  take = min(FRAMES_PER_WINDOW - (self.frames % FRAMES_PER_WINDOW), n - k)
+                  seg = slice(k, k + take)
+                  self.sum_i += float(np.sum(i_sum[seg], dtype=np.float64))
+                  self.sum_q += float(np.sum(q_sum[seg], dtype=np.float64))
+                  self.clip += float(np.sum(clip[seg], dtype=np.float64))
+                  self.peak = max(self.peak, float(np.max(peak[seg])))
+                  for off in loop_offsets:
+                      if base + k <= off < base + k + take:
+                          self.window_loop = True
+                          self.loop_seen = True
+                  self.frames += take
+                  k += take
+                  if self.frames % FRAMES_PER_WINDOW == 0:
+                      self._window_done()
+              return n
+
+          def _peak_dbfs(self):
+              return 20 * math.log10(max(self.peak, 1e-30))
+
+          def _announce(self, name, text):
+              if name not in self.printed:
+                  self.printed.add(name)
+                  print(f"warning: {name}: {text}", flush=True)
+
+          def _window_done(self):
+              window = self.frames // FRAMES_PER_WINDOW - 1
+              t = (window + 1) * WINDOW
+              samples = self.frames * FRAME
+              clip_pct = 100.0 * self.clip / samples
+              if (window + 1) % BLOCK_WINDOWS == 0:
+                  self.weak = self._peak_dbfs() < WEAK_DBFS
+              self._publish(t, samples, clip_pct, self.window_loop)
+              self.window_loop = False
+
+          def _publish(self, t, samples, clip_pct, loop):
+              cfg = self.cfg
+              warnings = []
+              if clip_pct > 0:
+                  warnings.append("clipping")
+                  self._announce("clipping", f"{clip_pct:.4f} % of the raw samples at |I| or |Q| >= 0.99")
+              if self.weak:
+                  warnings.append("weak_peak")
+                  self._announce("weak_peak", f"run-to-date peak {self._peak_dbfs():.1f} dBFS is below -20 dBFS")
+              msg = {
+                  "t_samples": int(t), "clip_pct": clip_pct, "peak_dbfs": self._peak_dbfs(),
+                  "overflows": None, "dc_i": self.sum_i / samples, "dc_q": self.sum_q / samples,
+                  "loop_boundary": bool(loop), "amp_db": cfg["amp_db"], "lna_db": cfg["lna_db"],
+                  "vga_db": cfg["vga_db"], "warnings": warnings, "centre_hz": cfg["centre_hz"],
+                  "sample_rate_hz": FS, "source": cfg["source"], "source_detail": cfg["source_detail"],
+              }
+              self.message_port_pub(pmt.intern("status"), pmt.to_pmt(msg))
+
+          def stop(self):
+              # A run that ends inside a block is judged on its partial block (per-block weak_peak rule).
+              windows = self.frames // FRAMES_PER_WINDOW
+              if windows and windows % BLOCK_WINDOWS:
+                  self.weak = self._peak_dbfs() < WEAK_DBFS
+                  if self.weak:
+                      self._announce("weak_peak", f"run-to-date peak {self._peak_dbfs():.1f} dBFS is below -20 dBFS")
+              return True
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 500
+    rotation: 0
+    state: enabled
+- name: out
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: out
+    num_streams: '1'
+    optional: 'False'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 600
+    - 300
+    rotation: 0
+    state: enabled
+- name: source_status
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: source_status
+    num_streams: '1'
+    optional: 'False'
+    type: message
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 600
+    - 400
+    rotation: 0
+    state: enabled
+connections:
+- - core
+  - '0'
+  - out
+  - '0'
+- - core
+  - source_status
+  - source_status
+  - in
+metadata:
+  file_format: 1
