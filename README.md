@@ -1,10 +1,10 @@
 # GNURadio HackRF FM compliance
 
-Laboratory repository for screening FM broadcast stations with GNU Radio, using a HackRF One, SigMF recordings or synthetic signals. Each GNU Radio flow lives in its own folder under `flows/`: [FM deviation](flows/fm-deviation/README.md), [FM occupancy](flows/fm-occupancy/README.md) and [FM full](flows/fm-full/README.md) (design stage).
+Laboratory repository for screening FM broadcast stations with GNU Radio, using a HackRF One, SigMF recordings or synthetic signals. Each GNU Radio flow lives in its own folder under `flows/`: [FM deviation](flows/fm-deviation/README.md), [FM occupancy](flows/fm-occupancy/README.md) and [FM full](flows/fm-full/README.md).
 
 ## Current state
 
-Version in [`VERSION`](VERSION). Status on 2026-12-02:
+Version in [`VERSION`](VERSION).
 
 - **FM occupancy** (`flows/fm-occupancy/`): complete chain (stages 01 to 06) verified with the synthetic
   source, the cached database recording and a live HackRF One. A 60 s live run at 20 MS/s with
@@ -13,8 +13,8 @@ Version in [`VERSION`](VERSION). Status on 2026-12-02:
   on hardware.
 - **FM deviation** (`flows/fm-deviation/`): batch, continuous and unified pipelines; runs on recordings
   and on a live HackRF. On weak real captures the peak deviation can come out invalid (envelope fades).
-- **FM full** (`flows/fm-full/`): design approved for implementation (ODD plan, revision 3); no flow code
-  yet. Holds the ANE station database and the expected stations of Manizales.
+- **FM full** (`flows/fm-full/`): 20 MHz PSD detection, on-demand demodulation, Qt operator panel and screening
+  records for Manizales. The integrated flow compiles, but **live validation is incomplete**.
 - HackRF gains: gqrx RF/IF/BB are SoapySDR `AMP`/`LNA`/`VGA` (AMP 0 or 14 dB, LNA 0 to 40 dB in steps
   of 8, VGA 0 to 62 dB in steps of 2). Only one program can hold the HackRF at a time.
 
@@ -60,7 +60,10 @@ uv run python ...     # run anything with the .venv interpreter (or .venv/bin/py
 │   │   ├── tools/               launchers, builders and checks
 │   │   ├── runs/                run outputs and cached inputs (ignored)
 │   │   └── dist/                compiled ZIP (ignored)
-│   ├── fm-full/                 FM full screening flow (design stage)
+│   ├── fm-full/                 FM full screening flow (validation pending)
+│   │   ├── grc/                 editable full graph and hier blocks
+│   │   ├── docs/                measurement and file contracts
+│   │   ├── tools/               builder, headless runner and verifiers
 │   │   └── db_ANE/              ANE FM station database and search script
 │   └── fm-occupancy/            FM occupancy and power screening flow (dBFS, uncalibrated)
 │       ├── docs/                definitions and file contracts
@@ -96,7 +99,7 @@ uv run python ...     # run anything with the .venv interpreter (or .venv/bin/py
 | `.atl/` | Local agent cache (a skill registry). Ignored by git. |
 | `.git/` | Git metadata. Not part of the working tree. |
 | `articles/` | Shared reference material, independent of any flow. Contains the three project specifications (PDFs), reference papers as PDFs and Markdown conversions, `base_article/` (two papers, each as `.md` and `.pdf`, plus `z0_SpectrumSensingFM0_assets/` with a third document in `.md` and `.pdf` and two images), and `verification_article/` (a single `.pptx` slide deck whose file name is `AutomatedTestsInGNURadioCompanion`). See [Where to find things](#where-to-find-things). |
-| `flows/` | One folder per GNU Radio flow: `fm-deviation/`, `fm-occupancy/` and `fm-full/` (design stage). |
+| `flows/` | One folder per GNU Radio flow: `fm-deviation/`, `fm-occupancy/` and `fm-full/`. |
 | `lancedb/` | Empty local LanceDB folder. Ignored by git. |
 | `odd/` | Change plans written with the ODD methodology, grouped as `odd/<subsystem>/<module>/`. Currently `odd/full/screening/`, `odd/occupancy/screening/`, `odd/repo/environment/` and `odd/repo/layout/`. |
 | `.gitignore` | Ignore rules for caches, generated flow outputs and local agent state. |
@@ -169,4 +172,4 @@ The flow's own guide is [flows/fm-deviation/README.md](flows/fm-deviation/README
 |---|---|---|
 | FM deviation: monitoring of one FM station, from wideband IQ to measurands, alerts and evidence | [`flows/fm-deviation/`](flows/fm-deviation/) | [README](flows/fm-deviation/README.md) |
 | FM occupancy: power and occupancy of the channels of a span, in dBFS and uncalibrated | [`flows/fm-occupancy/`](flows/fm-occupancy/) | [README](flows/fm-occupancy/README.md) |
-| FM full: 20 MHz PSD detection plus on-demand demodulation for Manizales (design stage) | [`flows/fm-full/`](flows/fm-full/) | [README](flows/fm-full/README.md) |
+| FM full: 20 MHz PSD, on-demand demodulation and screening records for Manizales (validation pending) | [`flows/fm-full/`](flows/fm-full/) | [README](flows/fm-full/README.md) |

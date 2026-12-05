@@ -1,0 +1,852 @@
+options:
+  parameters:
+    author: ''
+    catch_exceptions: 'True'
+    category: '[fm-full]'
+    comment: ''
+    copyright: ''
+    description: 'fm-full PSD (fm_psd): 8192-point Blackman-Harris PSD of 20 MS/s, channel powers, CFAR detection, block aggregation, OBW; messages psd_window and psd_block, display vectors'
+    gen_cmake: 'On'
+    gen_linking: dynamic
+    generate_options: hb
+    hier_block_src_path: '.:'
+    id: fm_psd
+    max_nouts: '0'
+    output_language: python
+    placement: (0,0)
+    qt_qss_theme: ''
+    realtime_scheduling: ''
+    run_options: prompt
+    sample_rate: '20000000'
+    thread_safe_setters: ''
+    title: fm-full PSD
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 10
+    rotation: 0
+    state: enabled
+
+blocks:
+- name: centre_hz
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Centre Hz
+    value: 97700000
+    type: intx
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 10
+    rotation: 0
+    state: enabled
+- name: sample_rate
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Sample rate
+    value: 20000000
+    type: intx
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 110
+    rotation: 0
+    state: enabled
+- name: stations_file
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Stations file
+    value: ''
+    type: str
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 210
+    rotation: 0
+    state: enabled
+- name: measurement_min_margin_db
+  id: parameter
+  parameters:
+    label: Measurement minimum margin (dB)
+    value: '20.0'
+    type: real
+  states:
+    coordinate: [-250, -210]
+    rotation: 0
+    state: enabled
+- name: psd_taps
+  id: variable
+  parameters:
+    comment: Blackman-Harris 4-term, symmetric (contract section 3)
+    value: window.blackmanharris(8192)
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 310
+    rotation: 0
+    state: enabled
+- name: psd_norm
+  id: variable
+  parameters:
+    comment: 1/(244 frames * N * sum w^2), the window sum becomes the mean power per bin (section 3)
+    value: 1.0/(244*8192*sum(x*x for x in psd_taps))
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 410
+    rotation: 0
+    state: enabled
+- name: to_vector
+  id: blocks_stream_to_vector
+  parameters:
+    alias: ''
+    comment: ''
+    num_items: '8192'
+    type: complex
+    vlen: '1'
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 300
+    - 100
+    rotation: 0
+    state: enabled
+- name: spectrum
+  id: fft_vxx
+  parameters:
+    alias: ''
+    comment: ''
+    fft_size: '8192'
+    forward: 'True'
+    nthreads: '1'
+    shift: 'True'
+    type: complex
+    window: psd_taps
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 450
+    - 100
+    rotation: 0
+    state: enabled
+- name: mag2
+  id: blocks_complex_to_mag_squared
+  parameters:
+    alias: ''
+    comment: ''
+    vlen: '8192'
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 600
+    - 100
+    rotation: 0
+    state: enabled
+- name: normalise
+  id: blocks_multiply_const_xx
+  parameters:
+    alias: ''
+    comment: 1/(244 N sum w^2), see psd_norm
+    const: psd_norm
+    type: float
+    vlen: '8192'
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 750
+    - 100
+    rotation: 0
+    state: enabled
+- name: window_sum
+  id: blocks_integrate_xx
+  parameters:
+    alias: ''
+    comment: one non-overlapping sum per PSD window (244 frames)
+    decim: '244'
+    type: float
+    vlen: '8192'
+    affinity: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 900
+    - 100
+    rotation: 0
+    state: enabled
+- name: analysis
+  id: epy_block
+  parameters:
+    _source_code: |
+      """fm_psd analysis: channel powers, global floor, CFAR, detection, block aggregation and OBW of the PSD (contracts
+      sections 4 to 9, 12 and 16). One call per PSD window: the input is the linear window spectrum (8192 bins, FFT-shifted,
+      already normalised to contract section 3). Outputs: nine display vectors (section 16) and the psd_window and
+      psd_block messages. Pure numpy; the functions at module level are used by the verification.
+      """
+      import json
+      import math
+      from pathlib import Path
+
+      import numpy as np
+      import pmt
+      from collections import deque
+      from gnuradio import gr
+
+      FS = 20_000_000
+      N = 8192
+      FRAMES = 244
+      WINDOW = N * FRAMES                  # 1 998 848 samples
+      BLOCK_WINDOWS = 100
+      NPOS = 197                           # positions m = -98..98
+      HALF = 98
+      RASTER_HZ = 100_000
+      USABLE_MAX_M = 80                    # |f - centre| <= 8.0 MHz
+      CHANNEL_HALF_HZ = 100_000
+      DC_HALF_HZ = 30_000
+      OBW_HALF_HZ = 150_000
+      REF_OFFSETS = tuple(range(-10, -2)) + tuple(range(3, 11))
+      MIN_REF = 6
+      MAD_SCALE = 1.4826
+      THR_FACTOR = 4.0
+      THR_MIN_DB = 3.0
+      FLOOR_PERCENTILE = 10.0
+      OBW_MIN_FRACTION = 0.5
+      OBW_LO, OBW_HI = 0.005, 0.995
+      ABSENT_DBFS = -200.0
+      BLOCK_S = BLOCK_WINDOWS * WINDOW / FS   # 9.99424 s
+
+
+      def geometry(centre_hz):
+          """Raster geometry: sparse channel sums, display membership, and OBW bins."""
+          k = np.arange(N)
+          rel = (k - N // 2) * (FS / N)                  # bin offsets from the centre, exact in float64
+          dc = np.abs(rel) <= DC_HALF_HZ
+          m = np.arange(-HALF, HALF + 1)
+          usable = np.abs(m) <= USABLE_MAX_M
+          member = np.zeros((NPOS, N), dtype=bool)
+          total = np.zeros(NPOS, dtype=np.int64)
+          channel_bins = []
+          obw_bins = []
+          for i, mi in enumerate(m):
+              centre_offset = mi * RASTER_HZ
+              member[i] = np.abs(rel - centre_offset) <= CHANNEL_HALF_HZ
+              used = member[i] & ~dc
+              total[i] = int(member[i].sum())
+              channel_bins.append(np.flatnonzero(used))
+              obw_bins.append(np.nonzero((np.abs(rel - centre_offset) <= OBW_HALF_HZ) & ~dc)[0])
+          slot = np.floor((rel + RASTER_HZ / 2) / RASTER_HZ).astype(np.int64) + HALF   # position owning each bin
+          owner = np.where((slot >= 0) & (slot < NPOS), slot, -1)
+          counts = np.array([len(bins) for bins in channel_bins])
+          return dict(centre_hz=int(centre_hz), rel=rel, dc=dc, m=m, usable=usable, member=member,
+                      channel_bins=np.concatenate(channel_bins), channel_starts=np.r_[0, np.cumsum(counts[:-1])],
+                      channel_scale=total / counts,
+                      total=total, owner=owner, obw_bins=obw_bins)
+
+
+      def channel_power(psd, geo):
+          # Each channel uses only about 82 of the 8192 bins. Avoid a dense BLAS call competing with the
+          # HackRF stream for CPU, and apply the original DC-mask rescaling to the sum.
+          return np.add.reduceat(psd[geo["channel_bins"]], geo["channel_starts"]) * geo["channel_scale"]
+
+
+      def licensed_positions(centre_hz, stations_file):
+          """Positions (bool, 197) of the stations listed in the stations file (the raster positions of 100 kHz)."""
+          mask = np.zeros(NPOS, dtype=bool)
+          if not stations_file:
+              return mask
+          doc = json.loads(Path(stations_file).read_text(encoding="utf-8"))
+          base = int(round(centre_hz / RASTER_HZ))
+          for st in doc.get("stations", []):
+              m = int(round(float(st["freq_mhz"]) * 10)) - base
+              if -HALF <= m <= HALF:
+                  mask[m + HALF] = True
+          return mask
+
+
+      def cfar(c_db, usable):
+          """Local floor, threshold and margin per position (contract section 6). NaN where the floor is unavailable."""
+          n = len(c_db)
+          floor = np.full(n, np.nan)
+          thr = np.full(n, np.nan)
+          refs = np.arange(n)[:, None] + np.asarray(REF_OFFSETS)
+          safe = np.clip(refs, 0, n - 1)
+          valid = (refs >= 0) & (refs < n) & usable[safe]
+          count = valid.sum(axis=1)
+          available = count >= MIN_REF
+          kept = (count[available] + 1) // 2
+          vals = np.sort(np.where(valid[available], c_db[safe[available]], np.inf), axis=1)
+          row = np.arange(len(kept))
+          lo, hi = (kept - 1) // 2, kept // 2
+          med = (vals[row, lo] + vals[row, hi]) / 2
+          deviations = np.where(np.arange(len(REF_OFFSETS)) < kept[:, None],
+                                np.abs(vals - med[:, None]), np.inf)
+          deviations.sort(axis=1)
+          mad = (deviations[row, lo] + deviations[row, hi]) / 2
+          floor[available] = med
+          thr[available] = np.maximum(THR_FACTOR * MAD_SCALE * mad, THR_MIN_DB)
+          return floor, thr, c_db - floor
+
+
+      def detect(c_lin, usable, margin, thr):
+          """Detected positions of one window (contract section 7), with the tie rule: lower frequency wins."""
+          det = np.zeros(len(c_lin), dtype=bool)
+          det[1:-1] = (usable[1:-1] & (margin[1:-1] >= thr[1:-1])
+                       & (c_lin[1:-1] > c_lin[:-2]) & (c_lin[1:-1] >= c_lin[2:]))
+          return det
+
+
+      def obw_khz(pbar, bins):
+          """99 % occupied bandwidth (contract section 9) from the block-mean linear spectrum over the analysis bins."""
+          s = np.cumsum(pbar[bins])
+          t = s[-1]
+          lo = bins[int(np.argmax(s >= OBW_LO * t))]
+          hi = bins[int(np.argmax(s >= OBW_HI * t))]
+          return (hi - lo) * (FS / N) / 1000.0
+
+
+      def _msg(fields):
+          d = pmt.make_dict()
+          for key, value in fields:
+              d = pmt.dict_add(d, pmt.intern(key), value)
+          return d
+
+
+      def _f32(values):
+          arr = np.asarray(values, dtype=np.float32)
+          return pmt.init_f32vector(len(arr), arr)
+
+
+      class blk(gr.sync_block):
+          """One window in, nine display vectors out; psd_window and psd_block messages."""
+
+          def __init__(self, centre_hz=97700000, sample_rate=20000000, stations_file="", measurement_min_margin_db=20.0):
+              super().__init__("fm_psd analysis", in_sig=[(np.float32, N)],
+                               out_sig=[(np.float32, N)] * 4 + [(np.float32, NPOS)] * 5)
+              if int(sample_rate) != FS:
+                  raise ValueError("fm_psd needs 20 000 000 S/s")
+              self.centre_hz = int(centre_hz)
+              self.measurement_min_margin_db = float(measurement_min_margin_db)
+              self.geo = geometry(self.centre_hz)
+              self.licensed = licensed_positions(self.centre_hz, stations_file)
+              self.message_port_register_out(pmt.intern("psd_window"))
+              self.message_port_register_out(pmt.intern("psd_block"))
+              self.window = 0
+              self.block_index = 0
+              self.stopped = False
+              self.last_block = None        # hand-over after wait(): see recent_blocks
+              self.recent_blocks = []       # last two emitted psd_block messages (messages near the end of a
+                                            # finite run may not be delivered); callers dedupe by block_index
+              self.recent_windows = deque(maxlen=2 * BLOCK_WINDOWS)
+              self._reset_block()
+
+          def _reset_block(self):
+              self.bl_n = 0
+              self.bl_det = np.zeros(NPOS)
+              self.bl_c = np.zeros(NPOS)
+              self.bl_floor_lin = np.zeros(NPOS)
+              self.bl_floor_n = np.zeros(NPOS)
+              self.bl_thr = np.zeros(NPOS)
+              self.bl_p = np.zeros(N)
+
+          def work(self, input_items, output_items):
+              x = input_items[0]
+              n = len(x)
+              for i in range(n):
+                  t_start, loop = None, False
+                  for tag in self.get_tags_in_window(0, i, i + 1):
+                      key = pmt.symbol_to_string(tag.key)
+                      if key == "t_samples":
+                          t_start = int(pmt.to_python(tag.value))
+                      elif key == "loop_boundary":
+                          loop = True
+                  t_end = t_start + WINDOW if t_start is not None else (self.window + 1) * WINDOW
+                  arrays = self._window(np.asarray(x[i], dtype=np.float64), t_end, loop)
+                  for port, arr in enumerate(arrays):
+                      output_items[port][i] = arr
+              return n
+
+          def _window(self, psd, t_end, loop):
+              geo = self.geo
+              usable = geo["usable"]
+              c = channel_power(psd, geo)
+              c_db = 10 * np.log10(np.maximum(c, 1e-30))
+              gfloor = float(np.percentile(c_db[usable], FLOOR_PERCENTILE))
+              floor, thr, margin = cfar(c_db, usable)
+              det = detect(c, usable, margin, thr)
+              avail = np.isfinite(floor)
+
+              self.bl_n += 1
+              self.bl_det += det
+              self.bl_c += c
+              self.bl_p += psd
+              self.bl_floor_lin[avail] += 10 ** (floor[avail] / 10)
+              self.bl_floor_n[avail] += 1
+              self.bl_thr[avail] += thr[avail]
+
+              psd_db = 10 * np.log10(np.maximum(psd, 1e-30))
+              self._publish_window(t_end, loop, c_db, floor, thr, margin, det, gfloor, psd_db)
+              displays = self._displays(psd_db, c_db, floor, thr, det, avail)
+              self.window += 1
+              if self.bl_n == BLOCK_WINDOWS:
+                  self._emit_block()
+              return displays
+
+          def _displays(self, psd_db, c_db, floor, thr, det, avail):
+              geo = self.geo
+              owner = geo["owner"]
+              total_db = 10 * np.log10(geo["total"])
+              with np.errstate(invalid="ignore"):
+                  floor_bin_pos = np.where(avail, floor - total_db, ABSENT_DBFS)
+                  thr_bin_pos = np.where(avail, floor + thr - total_db, ABSENT_DBFS)
+              floor_bin = np.full(N, ABSENT_DBFS)
+              thr_bin = np.full(N, ABSENT_DBFS)
+              valid = owner >= 0
+              floor_bin[valid] = floor_bin_pos[owner[valid]]
+              thr_bin[valid] = thr_bin_pos[owner[valid]]
+              det_bins = geo["member"][det].any(axis=0) if det.any() else np.zeros(N, dtype=bool)
+              det_bin = np.where(det_bins, psd_db, ABSENT_DBFS)
+              ch_floor = np.where(avail, floor, ABSENT_DBFS)
+              ch_thr = np.where(avail, floor + thr, ABSENT_DBFS)
+              ch_det = np.where(det, c_db, ABSENT_DBFS)
+              ch_lic = np.where(self.licensed & ~det & avail, floor + thr, ABSENT_DBFS)
+              return [np.asarray(v, dtype=np.float32) for v in (psd_db, floor_bin, thr_bin, det_bin,
+                                                                c_db, ch_floor, ch_thr, ch_det, ch_lic)]
+
+          def _publish_window(self, t_end, loop, c_db, floor, thr, margin, det, gfloor, psd_db):
+              geo = self.geo
+              compact = [
+                  ("window", pmt.from_long(self.window)),
+                  ("t_samples", pmt.from_uint64(int(t_end))),
+                  ("global_floor_dbfs", pmt.from_double(gfloor)),
+              ]
+              self.recent_windows.append(_msg(compact))
+              msg = _msg(compact + [
+                  ("loop_boundary", pmt.from_bool(bool(loop))),
+                  ("freq_mhz", _f32((self.centre_hz + geo["m"] * RASTER_HZ) / 1e6)),
+                  ("usable", pmt.to_pmt([bool(v) for v in geo["usable"]])),
+                  ("channel_power_dbfs", _f32(c_db)),
+                  ("floor_dbfs", _f32(floor)),
+                  ("threshold_db", _f32(thr)),
+                  ("margin_db", _f32(margin)),
+                  ("detected", pmt.to_pmt([bool(v) for v in det])),
+                  ("psd_dbfs", _f32(psd_db)),
+              ])
+              self.message_port_pub(pmt.intern("psd_window"), msg)
+
+          def _emit_block(self):
+              if self.bl_n == 0:
+                  return
+              geo = self.geo
+              n = self.bl_n
+              det_frac = self.bl_det / n
+              mean_c = self.bl_c / n
+              channel_db = 10 * np.log10(np.maximum(mean_c, 1e-30))
+              has = self.bl_floor_n > 0
+              with np.errstate(divide="ignore", invalid="ignore"):
+                  local_floor = np.where(has, 10 * np.log10(self.bl_floor_lin / np.maximum(self.bl_floor_n, 1)), np.nan)
+                  thr_mean = np.where(has, self.bl_thr / np.maximum(self.bl_floor_n, 1), np.nan)
+                  margin = channel_db - local_floor
+              pbar = self.bl_p / n
+              obw = np.full(NPOS, np.nan)
+              status = []
+              for i in range(NPOS):
+                  if det_frac[i] < OBW_MIN_FRACTION:
+                      status.append("not_measured")
+                  elif not (margin[i] >= self.measurement_min_margin_db):
+                      status.append("invalid_low_margin")
+                  else:
+                      status.append("ok")
+                      obw[i] = obw_khz(pbar, geo["obw_bins"][i])
+              msg = _msg([
+                  ("block_index", pmt.from_long(self.block_index)),
+                  ("windows", pmt.from_long(n)),
+                  ("block_start_s", pmt.from_double(self.block_index * BLOCK_S)),
+                  ("freq_mhz", _f32((self.centre_hz + geo["m"] * RASTER_HZ) / 1e6)),
+                  ("usable", pmt.to_pmt([bool(v) for v in geo["usable"]])),
+                  ("detection_fraction", _f32(det_frac)),
+                  ("channel_power_dbfs", _f32(channel_db)),
+                  ("local_floor_dbfs", _f32(local_floor)),
+                  ("threshold_db", _f32(thr_mean)),
+                  ("margin_db", _f32(margin)),
+                  ("floor_windows", pmt.to_pmt([int(v) for v in self.bl_floor_n])),
+                  ("obw_khz", _f32(obw)),
+                  ("obw_status", pmt.to_pmt(status)),
+              ])
+              self.last_block = msg
+              self.recent_blocks = (self.recent_blocks + [msg])[-2:]
+              self.message_port_pub(pmt.intern("psd_block"), msg)
+              self.block_index += 1
+              self._reset_block()
+
+          def stop(self):
+              if not self.stopped:
+                  self.stopped = True
+                  self._emit_block()          # the partial last block of a run
+              return True
+    centre_hz: centre_hz
+    sample_rate: sample_rate
+    stations_file: stations_file
+    measurement_min_margin_db: measurement_min_margin_db
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1050
+    - 100
+    rotation: 0
+    state: enabled
+- name: input_stream
+  id: pad_source
+  parameters:
+    alias: ''
+    comment: ''
+    label: in
+    num_streams: '1'
+    optional: 'False'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 500
+    rotation: 0
+    state: enabled
+- name: out_0_psd_dbfs
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: psd_dbfs
+    num_streams: '1'
+    optional: 'False'
+    type: float
+    vlen: '8192'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1300
+    - 100
+    rotation: 0
+    state: enabled
+- name: out_1_floor_bin
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: floor_bin_dbfs
+    num_streams: '1'
+    optional: 'False'
+    type: float
+    vlen: '8192'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1300
+    - 180
+    rotation: 0
+    state: enabled
+- name: out_2_thr_bin
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: thr_bin_dbfs
+    num_streams: '1'
+    optional: 'False'
+    type: float
+    vlen: '8192'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1300
+    - 260
+    rotation: 0
+    state: enabled
+- name: out_3_det_bin
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: det_bin_dbfs
+    num_streams: '1'
+    optional: 'False'
+    type: float
+    vlen: '8192'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1300
+    - 340
+    rotation: 0
+    state: enabled
+- name: out_4_ch_power
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: ch_power_dbfs
+    num_streams: '1'
+    optional: 'False'
+    type: float
+    vlen: '197'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1300
+    - 420
+    rotation: 0
+    state: enabled
+- name: out_5_ch_floor
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: ch_floor_dbfs
+    num_streams: '1'
+    optional: 'False'
+    type: float
+    vlen: '197'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1300
+    - 500
+    rotation: 0
+    state: enabled
+- name: out_6_ch_thr
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: ch_thr_dbfs
+    num_streams: '1'
+    optional: 'False'
+    type: float
+    vlen: '197'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1300
+    - 580
+    rotation: 0
+    state: enabled
+- name: out_7_ch_det
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: ch_detected_dbfs
+    num_streams: '1'
+    optional: 'False'
+    type: float
+    vlen: '197'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1300
+    - 660
+    rotation: 0
+    state: enabled
+- name: out_8_ch_lic
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: ch_licensed_nd_dbfs
+    num_streams: '1'
+    optional: 'False'
+    type: float
+    vlen: '197'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1300
+    - 740
+    rotation: 0
+    state: enabled
+- name: out_psd_window
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: psd_window
+    num_streams: '1'
+    optional: 'False'
+    type: message
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1300
+    - 900
+    rotation: 0
+    state: enabled
+- name: out_psd_block
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: psd_block
+    num_streams: '1'
+    optional: 'False'
+    type: message
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1300
+    - 980
+    rotation: 0
+    state: enabled
+connections:
+- - input_stream
+  - '0'
+  - to_vector
+  - '0'
+- - to_vector
+  - '0'
+  - spectrum
+  - '0'
+- - spectrum
+  - '0'
+  - mag2
+  - '0'
+- - mag2
+  - '0'
+  - normalise
+  - '0'
+- - normalise
+  - '0'
+  - window_sum
+  - '0'
+- - window_sum
+  - '0'
+  - analysis
+  - '0'
+- - analysis
+  - '0'
+  - out_0_psd_dbfs
+  - '0'
+- - analysis
+  - '1'
+  - out_1_floor_bin
+  - '0'
+- - analysis
+  - '2'
+  - out_2_thr_bin
+  - '0'
+- - analysis
+  - '3'
+  - out_3_det_bin
+  - '0'
+- - analysis
+  - '4'
+  - out_4_ch_power
+  - '0'
+- - analysis
+  - '5'
+  - out_5_ch_floor
+  - '0'
+- - analysis
+  - '6'
+  - out_6_ch_thr
+  - '0'
+- - analysis
+  - '7'
+  - out_7_ch_det
+  - '0'
+- - analysis
+  - '8'
+  - out_8_ch_lic
+  - '0'
+- - analysis
+  - psd_window
+  - out_psd_window
+  - in
+- - analysis
+  - psd_block
+  - out_psd_block
+  - in
+metadata:
+  file_format: 1
