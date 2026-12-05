@@ -229,6 +229,16 @@ blocks:
     - 260
     rotation: 0
     state: enabled
+- name: measurement_min_margin_db
+  id: parameter
+  parameters:
+    label: Measurement minimum margin (dB)
+    value: '20.0'
+    type: real
+  states:
+    coordinate: [-770, -260]
+    rotation: 0
+    state: enabled
 - name: join
   id: epy_block
   parameters:
@@ -236,11 +246,13 @@ blocks:
       """Join the screening messages by source sample time (contracts sections 8, 10–14)."""
       import json
       import math
+      import sys
       from collections import defaultdict
       from datetime import datetime, timedelta, timezone
       from pathlib import Path
       from statistics import median
 
+      import numpy as np
       import pmt
       from gnuradio import gr
 
@@ -250,7 +262,6 @@ blocks:
       WINDOW_SAMPLES = FFT_SIZE * 244
       BLOCK_WINDOWS = 100
       BLOCK_SAMPLES = WINDOW_SAMPLES * BLOCK_WINDOWS
-      MIN_MARGIN_DB = 20
       MARKS = dict(schema_version=1, units="dBFS", calibration="none",
                    mark="FOR SCREENING ONLY", screening_only=True)
       LICENSE_FIELDS = ("call_sign", "station_class", "power_kw", "status", "licensed_in", "licensed_dane", "ane_id")
@@ -305,22 +316,70 @@ blocks:
           return ordered[lo] * (1 - weight) + ordered[hi] * weight
 
 
-      def _deviation(windows, margin):
+      def _pooled_deviation(windows):
+          """Compute signed quantiles from histogram centres and exact sample exceedance."""
+          missing = (None, None, None)
+          step = windows[0].get("hist_step_hz")
+          if not step or step <= 0:
+              return missing
+          spans = []
+          exceedances = 0
+          for window in windows:
+              first = window.get("hist_start_hz")
+              counts = window.get("hist_counts")
+              over = window.get("over_75khz_count")
+              if (window.get("hist_step_hz") != step or first is None or first % step
+                      or counts is None or len(counts) == 0 or over is None):
+                  # Older fixtures/records have no histogram. Do not silently use only part of a block.
+                  return missing
+              spans.append((first // step, np.asarray(counts)))
+              exceedances += int(over)
+
+          first_bin = min(first for first, _ in spans)
+          end_bin = max(first + len(counts) for first, counts in spans)
+          merged = np.zeros(end_bin - first_bin, dtype=np.int64)
+          for first, counts in spans:
+              start = first - first_bin
+              merged[start:start + len(counts)] += counts
+          cumulative = np.cumsum(merged)
+          total = int(cumulative[-1])
+          if total <= 0 or not (0 <= exceedances <= total):
+              return missing
+
+          def quantile(fraction):
+              position = (total - 1) * fraction
+              lower = int(position)
+              upper = min(lower + 1, total - 1)
+              lo, hi = cumulative.searchsorted((lower, upper), side="right")
+              return float((first_bin + lo + (hi - lo) * (position - lower)) * step)
+
+          return quantile(0.005), quantile(0.995), (100.0 * exceedances) / total
+
+
+      def _deviation(windows, margin, measurement_min_margin_db):
           values = dict(dev_p99_hz=None, dev_peak_hz=None, dev_offset_hz=None,
-                        dev_valid_windows=None, dev_total_windows=None)
+                        dev_valid_windows=None, dev_total_windows=None, dev_session=None,
+                        dev_range_lo_hz=None, dev_range_hi_hz=None, dev_over_75khz_pct=None)
           if not windows:
               return dict(values, dev_status="not_measured", dev_reason=None)
+          session = max((int(w["session"]) for w in windows if w.get("session") is not None), default=None)
+          if session is not None:
+              # A -> B -> A must not combine the two independent measurements on A.
+              windows = [w for w in windows if w.get("session") == session]
+          values["dev_session"] = session
           valid = [w for w in windows if not any(w[flag] for flag in DEMOD_FLAGS)
                    and all(_finite(w[field]) is not None for field in DEMOD_VALUES)]
-          if margin is None or margin < MIN_MARGIN_DB:
+          if margin is None or margin < measurement_min_margin_db:
               return dict(values, dev_status="invalid", dev_reason="low_margin")
           if not valid:
               return dict(values, dev_status="invalid", dev_reason="no_valid_windows")
-          return dict(dev_status="ok", dev_reason=None,
+          lo, hi, exceedance = _pooled_deviation(valid)
+          return dict(dev_status="ok", dev_reason=None, dev_session=session,
                       dev_p99_hz=_p99(float(w["p99_hz"]) for w in valid),
                       dev_peak_hz=max(float(w["peak_hz"]) for w in valid),
                       dev_offset_hz=median(float(w["offset_hz"]) for w in valid),
-                      dev_valid_windows=len(valid), dev_total_windows=len(windows))
+                      dev_valid_windows=len(valid), dev_total_windows=len(windows),
+                      dev_range_lo_hz=lo, dev_range_hi_hz=hi, dev_over_75khz_pct=exceedance)
 
 
       class blk(gr.basic_block):
@@ -328,11 +387,12 @@ blocks:
 
           def __init__(self, source="synth", centre_hz=97700000, sample_rate=20000000, stations_file="",
                        work="", run_id="", started_utc="", seconds=None, gains=None, source_detail=None,
-                       expect_demod=False):
+                       expect_demod=False, measurement_min_margin_db=20.0, ane_catalog_file=None):
               super().__init__(name="fm_records", in_sig=None, out_sig=None)
               self._source = str(source)
               self._centre_hz = int(centre_hz)
               self._sample_rate = int(sample_rate)
+              self._measurement_min_margin_db = float(measurement_min_margin_db)
               if self._sample_rate != FS:
                   raise ValueError("fm_records needs 20 000 000 S/s")
               if self._source not in ("hackrf", "synth", "database"):
@@ -347,6 +407,17 @@ blocks:
               self._source_detail = dict(source_detail or {})
               self._expect_demod = bool(expect_demod)
               self.licenses = _licenses(stations_file)
+              self.ane_comparison = None
+              # grcc may evaluate an embedded block without a source filename; defer
+              # only that probe case. A generated runtime must load its catalog module.
+              if globals().get("__file__"):
+                  flow_root = Path(__file__).resolve().parent.parent
+                  flow_path = str(flow_root)
+                  if flow_path not in sys.path:
+                      sys.path.insert(0, flow_path)
+                  from fm_ane import AneComparison
+                  catalog = Path(ane_catalog_file).resolve() if ane_catalog_file else flow_root / "db_ANE" / "stations.db"
+                  self.ane_comparison = AneComparison.from_sqlite(catalog, site_dane="17001")
 
               self._psd = {}
               self._floors = {}
@@ -469,22 +540,29 @@ blocks:
 
               common = dict(MARKS, run_id=self._run_id, source=self._source, block_index=k,
                             block_start_s=start, block_start_utc=_utc_text(self.started + timedelta(seconds=start)),
-                            windows=n, **quality)
+                            windows=n, measurement_min_margin_db=self._measurement_min_margin_db, **quality)
               records = []
-              for row in zip(*(block[key] for key in PSD_FIELDS)):
+              rows = list(zip(*(block[key] for key in PSD_FIELDS)))
+              channel_inputs = [(_freq_key(row[0]), bool(row[1]), _finite(row[2])) for row in rows]
+              comparison = ({key: dict(ane_match="catalog_unavailable", ane_candidate_count=None,
+                                       ane_local_matches=[]) for key, _, _ in channel_inputs}
+                            if self.ane_comparison is None else
+                            self.ane_comparison.for_block(k, n, channel_inputs))
+              for row in rows:
                   freq, usable, detection, power, floor, threshold, margin, obw, obw_status = row
                   freq_key = _freq_key(freq)
                   license_data = self.licenses.get(freq_key)
+                  ane = comparison[freq_key]
                   detection = _finite(detection)
-                  if (detection is None or detection <= 0) and license_data is None:
+                  if (detection is None or detection <= 0) and license_data is None and ane["ane_match"] != "local":
                       continue
                   margin = _finite(margin)
-                  dev = _deviation(by_frequency.get(freq_key), margin)
+                  dev = _deviation(by_frequency.get(freq_key), margin, self._measurement_min_margin_db)
                   records.append(dict(
                       common, freq_mhz=freq_key / 10, edge=not bool(usable), licensed=license_data is not None,
                       license=license_data, detection_fraction=detection, channel_power_dbfs=_finite(power),
                       local_floor_dbfs=_finite(floor), threshold_db=_finite(threshold), margin_db=margin,
-                      obw_khz=_finite(obw), obw_status=str(obw_status), **dev,
+                      obw_khz=_finite(obw), obw_status=str(obw_status), **ane, **dev,
                   ))
 
               self._append_records(records)
@@ -531,6 +609,7 @@ blocks:
                   MARKS, run_id=self._run_id, started_utc=_utc_text(self.started), ended_utc=_utc_text(datetime.now(timezone.utc)),
                   source=self._source, source_detail=self._source_detail, centre_hz=self._centre_hz,
                   sample_rate_hz=self._sample_rate, baseband_filter_hz=FS, gains=gains, fft_size=FFT_SIZE,
+                  measurement_min_margin_db=self._measurement_min_margin_db,
                   window_s_actual=WINDOW_SAMPLES / self._sample_rate, block_windows=BLOCK_WINDOWS,
                   block_s=BLOCK_SAMPLES / self._sample_rate,
                   run=dict(seconds_requested=self._seconds, seconds_actual=int(samples_actual) / self._sample_rate,
@@ -556,6 +635,8 @@ blocks:
     gains: gains
     source_detail: source_detail
     expect_demod: expect_demod
+    measurement_min_margin_db: measurement_min_margin_db
+    ane_catalog_file: 'None'
     alias: ''
     affinity: ''
     comment: ''

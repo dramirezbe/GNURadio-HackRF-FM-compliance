@@ -202,20 +202,28 @@ blocks:
 
           def set_freq_mhz(self, freq_mhz):
               with self.win.lock:
-                  if self._apply_freq(freq_mhz) and self.enabled:
-                      self.win.request_retune()
+                  if self._apply_freq(freq_mhz):
+                      self.win.session += 1
+                      if self.enabled:
+                          self.win.request_retune()
 
           def set_enabled(self, on):
               on = bool(on)
               with self.win.lock:
                   if on == self.enabled:
                       return
+                  self.win.session += 1
                   if on:
                       self.win.request_start(self.gate.nitems_read(0) if self.clock.seen else 0)
                   else:
                       self.win.disable()
                   self.gate.set_enabled(on)
                   self.enabled = on
+
+          def deviation_state(self):
+              """Return the current controls and measurement generation as one snapshot."""
+              with self.win.lock:
+                  return self.enabled, self.current_freq_mhz, self.win.session
 
           def enable_watermarks(self):
               self.win.emit_watermarks = True
@@ -267,7 +275,7 @@ blocks:
       """Helpers of fm_demod: constants, the input checks (usable zone, 100 kHz raster), the filter taps, the clock
       that follows the source time from the t_samples tags, and the 20 ms window block (p99, peak, offset, flags and
       the demod_window message). Per-sample work is in GNU Radio blocks; Python sees the 400 kS/s stream only in the
-      window block, one numpy call per 20 ms window."""
+      window block, using NumPy operations on each 20 ms window."""
       import math
 
       from collections import deque
@@ -290,6 +298,7 @@ blocks:
       RESAMP_DECIM = 25
       DEEMPH_TAU_S = 75e-6
       DEVIATION_FULL_SCALE_HZ = 75_000.0  # volume 1 gives audio 1.0 at a 75 kHz deviation
+      DEVIATION_HIST_STEP_HZ = 250         # centres rounded to the nearest bin, ±125 Hz quantization
       WINDOW = 8000                       # 20 ms at 400 kS/s
       DISCARD = 20_000                    # 50 ms after a start or a retune
       STARTUP_WINDOWS = 2
@@ -334,6 +343,16 @@ blocks:
           return msg
 
 
+      def deviation_distribution(signed, absolute):
+          """Return a compact signed histogram and an unquantized threshold count."""
+          bins = np.rint(signed / DEVIATION_HIST_STEP_HZ).astype(np.intp)
+          first = int(bins.min())
+          # Only send the occupied span. One bin cannot exceed WINDOW (8000), so uint16 is sufficient.
+          counts = np.bincount(bins - first).astype(np.uint16)
+          over = int(np.count_nonzero(absolute > DEVIATION_FULL_SCALE_HZ))
+          return first * DEVIATION_HIST_STEP_HZ, counts, over
+
+
       class Clock(gr.sync_block):
           """Source-rate tick, without copying samples. Only the gate's consumed input can advance off progress."""
 
@@ -354,9 +373,10 @@ blocks:
 
       class Window(gr.basic_block):
           """MPX (Hz, 400 kS/s) in. Per 8000 samples: d = mpx - mean, peak_hz, p99_hz, offset_hz = mean, flags
-          startup / phase_near_wrap / nonfinite / loop_boundary, and one demod_window message. The p99 and peak go
-          out as one item per window on the two float outputs (the trace). A start or a retune discards 20 000
-          samples and sets the next two windows to startup; a start also sets the time origin."""
+          startup / phase_near_wrap / nonfinite / loop_boundary, and one demod_window message. Valid windows
+          also carry a signed histogram and an exact reference exceedance count. The p99 and peak go out as
+          one item per window on the two float outputs. A start or a retune discards 20 000 samples and sets the
+          next two windows to startup; a start also sets the time origin."""
 
           def __init__(self):
               gr.basic_block.__init__(self, "fm_demod window", in_sig=[np.float32], out_sig=[np.float32, np.float32])
@@ -370,6 +390,7 @@ blocks:
               self.recent_windows = deque(maxlen=1100)
               self.request = None
               self.freq_mhz = 0.0
+              self.session = 0
               self.origin = 0
               self.session_base = 0
               # Scheduler input views expire once consumed. Keep partial MPX windows in owned storage.
@@ -483,7 +504,8 @@ blocks:
                   return
               self.last_watermark = max(self.last_watermark, t_end)
               mean = float(np.mean(x))
-              dev = np.abs(x - mean)
+              signed = x - mean
+              dev = np.abs(signed)
               peak = float(np.max(dev))
               p99 = float(np.percentile(dev, 99))
               near = bool(np.any(np.abs(x) >= WRAP_LIMIT_HZ))
@@ -491,10 +513,11 @@ blocks:
               startup = self.startup_left > 0
               if startup:
                   self.startup_left -= 1
-              msg = _dict([
+              fields = [
                   ("window", pmt.from_uint64(self.index)),
                   ("t_samples", pmt.from_uint64(max(t_end, 0))),
                   ("freq_mhz", pmt.from_double(float(self.freq_mhz))),
+                  ("session", pmt.from_uint64(self.session)),
                   ("peak_hz", pmt.from_double(peak)),
                   ("p99_hz", pmt.from_double(p99)),
                   ("offset_hz", pmt.from_double(mean)),
@@ -502,7 +525,16 @@ blocks:
                   ("phase_near_wrap", pmt.from_bool(near)),
                   ("nonfinite", pmt.from_bool(nonfinite)),
                   ("loop_boundary", pmt.from_bool(loop)),
-              ])
+              ]
+              if not (startup or near or nonfinite):
+                  first, counts, over = deviation_distribution(signed, dev)
+                  fields.extend((
+                      ("hist_start_hz", pmt.from_long(first)),
+                      ("hist_step_hz", pmt.from_long(DEVIATION_HIST_STEP_HZ)),
+                      ("hist_counts", pmt.to_pmt(counts)),
+                      ("over_75khz_count", pmt.from_uint64(over)),
+                  ))
+              msg = _dict(fields)
               self.recent_windows.append(msg)
               self.message_port_pub(pmt.intern("demod_window"), msg)
               self.index += 1

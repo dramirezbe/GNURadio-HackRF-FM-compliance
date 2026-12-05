@@ -59,7 +59,7 @@ blocks:
                           synth_gain_db=0.0, synth_strong_demod=False, sample_limit=0,
                           work="", centre_hz=97700000, stations="manizales_stations.json",
                           run_id="", started_utc="", seconds=None, gains=None, source_detail={},
-                          demod=False, freq_mhz=99.7)
+                          demod=False, freq_mhz=99.7, measurement_min_margin_db=20.0)
           return _config
 
       def centre_hz():
@@ -152,54 +152,13 @@ blocks:
       import sys
       from pathlib import Path
 
-      from PyQt5 import QtCore, QtGui, QtWidgets
-
-
-      class SpectrumZones(QtWidgets.QWidget):
-          """Paint the fixed edge and DC regions over the native Qwt plot canvas."""
-
-          def __init__(self, canvas):
-              super().__init__(canvas)
-              self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
-              self.setAttribute(QtCore.Qt.WA_NoSystemBackground)
-              canvas.installEventFilter(self)
-              self.setGeometry(canvas.rect())
-              self.show()
-              self.raise_()
-
-          def eventFilter(self, watched, event):
-              if event.type() == QtCore.QEvent.Resize:
-                  self.setGeometry(watched.rect())
-              return False
-
-          def paintEvent(self, event):
-              canvas_rect = QtCore.QRectF(self.parentWidget().contentsRect())
-              if canvas_rect.isEmpty():
-                  return
-              # The shifted bins begin at centre - 10 MHz. The last bin is one
-              # FFT step short of centre + 10 MHz.
-              left_mhz, bin_span = -10.0, 20.0 * (8191 / 8192)
-
-              def x(offset_mhz):
-                  return canvas_rect.left() + (offset_mhz - left_mhz) / bin_span * canvas_rect.width()
-
-              painter = QtGui.QPainter(self)
-              painter.setClipRect(canvas_rect)
-              top, height = canvas_rect.top(), canvas_rect.height()
-              edge = QtGui.QColor(70, 83, 104, 50)
-              painter.fillRect(QtCore.QRectF(canvas_rect.left(), top, x(-8.0) - canvas_rect.left(), height), edge)
-              painter.fillRect(QtCore.QRectF(x(8.0), top, canvas_rect.right() - x(8.0), height), edge)
-              painter.fillRect(QtCore.QRectF(x(-0.03), top, x(0.03) - x(-0.03), height),
-                               QtGui.QColor(137, 93, 24, 70))
-              painter.setPen(QtGui.QPen(QtGui.QColor("#895d18"), 1, QtCore.Qt.DashLine))
-              dc = x(0.0)
-              painter.drawLine(QtCore.QPointF(dc, top), QtCore.QPointF(dc, canvas_rect.bottom()))
-              painter.drawText(QtCore.QPointF(dc + 5, top + 15), "DC")
-              painter.end()
+      from PyQt5 import QtCore, QtWidgets
 
 
       class OperatorControls(QtWidgets.QWidget):
           """Keep the displayed active frequency tied to the actual demod state."""
+
+          demod_changed = QtCore.pyqtSignal()
 
           def __init__(self, demod, centre_hz, stations_file):
               super().__init__()
@@ -242,13 +201,14 @@ blocks:
 
               enabled = QtWidgets.QCheckBox("Demod on")
               enabled.setChecked(bool(demod.core.enabled))
-              enabled.toggled.connect(demod.set_enabled)
+              enabled.toggled.connect(self.toggle_demod)
               controls.addWidget(enabled)
 
               volume = QtWidgets.QSlider(QtCore.Qt.Horizontal)
               volume.setRange(0, 100)
               volume.setValue(round(100 * demod.core.volume))
               volume.valueChanged.connect(lambda step: demod.set_volume(step / 100))
+              self.volume_slider = volume
               controls.addWidget(QtWidgets.QLabel("Volume"))
               controls.addWidget(volume, 1)
 
@@ -256,6 +216,10 @@ blocks:
               layout.addWidget(self.status)
               self.station.currentIndexChanged.connect(self.select_station)
               self.manual.editingFinished.connect(self.select_manual)
+
+          def toggle_demod(self, enabled):
+              self.demod.set_enabled(enabled)
+              self.demod_changed.emit()
 
           def tune(self, requested):
               problem = self.freq_problem(requested, self.centre_hz)
@@ -268,6 +232,7 @@ blocks:
               if freq != self.current:
                   self.demod.set_freq_mhz(freq)
                   self.current = freq
+                  self.demod_changed.emit()
               self.status.setText(f"Tuned to {self.current:.1f} MHz")
               return True
 
@@ -299,8 +264,8 @@ blocks:
               layout.setContentsMargins(0, 0, 0, 0)
               self.status = QtWidgets.QLabel("Measurements · waiting for the first block")
               layout.addWidget(self.status)
-              columns = ("MHz", "Licence", "Detected %", "Power dBFS", "Margin dB", "OBW kHz",
-                         "OBW status", "Deviation p99 Hz", "Offset Hz", "Deviation status")
+              columns = ("MHz", "ANE comparison", "Presence %", "Power dBFS", "Margin dB",
+                         "OBW 99% kHz", "OBW status")
               self.table = QtWidgets.QTableWidget(0, len(columns))
               self.table.setHorizontalHeaderLabels(columns)
               self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
@@ -329,20 +294,30 @@ blocks:
               try:
                   self.table.setRowCount(len(rows))
                   for row, record in enumerate(rows):
-                      license_info = record["license"] or {}
-                      license_label = license_info.get("call_sign") or "unlisted"
-                      if license_info.get("status"):
-                          license_label += f" ({license_info['status']})"
-                      dev_status = record["dev_status"]
-                      if record.get("dev_reason"):
-                          dev_status += f" ({record['dev_reason']})"
+                      match = record.get("ane_match", "catalog_unavailable")
+                      local = record.get("ane_local_matches") or []
+                      if local:
+                          local_label = "; ".join(f"{item.get('call_sign') or item.get('ane_id') or 'station'} · {item.get('status') or 'unknown'}" for item in local)
+                          match_label = local_label
+                      elif match == "national_candidates":
+                          count = record["ane_candidate_count"]
+                          noun = "candidate" if count == 1 else "candidates"
+                          match_label = f"No local match · {count} national {noun}"
+                      elif match == "no_catalog_match":
+                          match_label = "No catalog match"
+                      elif match == "pending":
+                          match_label = "Pending"
+                      elif match == "not_evaluated":
+                          match_label = "Not evaluated · edge" if record["edge"] else "Not evaluated"
+                      elif match == "catalog_unavailable":
+                          match_label = "Catalog unavailable"
+                      else:
+                          match_label = "—"
                       cells = (
-                          self.number(record["freq_mhz"]), license_label,
+                          self.number(record["freq_mhz"]), match_label,
                           self.number(record["detection_fraction"], 0, 100),
                           self.number(record["channel_power_dbfs"]), self.number(record["margin_db"]),
                           self.number(record["obw_khz"]), record["obw_status"],
-                          self.number(record["dev_p99_hz"], 0), self.number(record["dev_offset_hz"], 0),
-                          dev_status,
                       )
                       for col, value in enumerate(cells):
                           self.table.setItem(row, col, QtWidgets.QTableWidgetItem(value))
@@ -350,10 +325,94 @@ blocks:
                   self.table.setUpdatesEnabled(True)
 
 
+      class DeviationCard(QtWidgets.QGroupBox):
+          """Show only measurements from the currently enabled tuning session."""
+
+          REFERENCE_HZ = 75_000
+          INVALID_REASONS = {
+              "low_margin": "low signal margin",
+              "no_valid_windows": "no usable demodulator windows",
+          }
+
+          def __init__(self, demod_state, record_view):
+              super().__init__("FM deviation · selected frequency")
+              self.demod_state = demod_state
+              self.record_view = record_view
+              self.display_key = None
+              layout = QtWidgets.QGridLayout(self)
+              self.status = QtWidgets.QLabel()
+              layout.addWidget(self.status, 0, 0, 1, 3)
+              labels = ("P99 · kHz and % of reference", "Central 99% · signed Hz", "Samples beyond ±75 kHz")
+              self.p99, self.central_range, self.exceedance = values = tuple(QtWidgets.QLabel() for _ in labels)
+              for col, (label, value) in enumerate(zip(labels, values)):
+                  layout.addWidget(QtWidgets.QLabel(label), 1, col)
+                  layout.addWidget(value, 2, col)
+                  layout.setColumnStretch(col, 1)
+
+              self.timer = QtCore.QTimer(self)
+              self.timer.timeout.connect(self.refresh)
+              self.timer.start(100)
+              self.refresh()
+
+          def show_values(self, status, p99="—", central_range="—", exceedance="—"):
+              self.status.setText(status)
+              self.p99.setText(p99)
+              self.central_range.setText(central_range)
+              self.exceedance.setText(exceedance)
+
+          def refresh(self):
+              enabled, freq, session = self.demod_state()
+              payload = self.record_view.latest()
+              block_index = None if payload is None else payload["block_index"]
+              key = (enabled, freq, session, block_index)
+              if key == self.display_key:
+                  return
+              self.display_key = key
+              prefix = f"{freq:.1f} MHz · "
+              if not enabled:
+                  self.show_values(prefix + "No measurement · demodulation off")
+                  return
+              if payload is None:
+                  self.show_values(prefix + "Waiting for the first measurement block")
+                  return
+              record = next((row for row in payload["records"] if row["freq_mhz"] == freq), None)
+              if record is None:
+                  self.show_values(prefix + "No measurement · signal not detected in the latest block")
+                  return
+              if record.get("dev_session") != session:
+                  self.show_values(prefix + "Waiting for a measurement from this tuning session")
+                  return
+              if record["dev_status"] == "invalid":
+                  reason = self.INVALID_REASONS.get(record.get("dev_reason"), "measurement unavailable")
+                  self.show_values(prefix + f"No valid measurement · {reason}")
+                  return
+              p99 = record.get("dev_p99_hz")
+              lower, upper = record.get("dev_range_lo_hz"), record.get("dev_range_hi_hz")
+              exceed = record.get("dev_over_75khz_pct")
+              if record["dev_status"] != "ok" or None in (p99, lower, upper, exceed):
+                  self.show_values(prefix + "No measurement available")
+                  return
+              # Keep the display readable without making a rare exceedance look like zero.
+              exceed_text = "<0.01" if 0 < exceed < 0.01 else f"{exceed:.2f}"
+              self.show_values(prefix + f"Block {block_index} · ±75 kHz reference",
+                               f"{p99 / 1e3:.1f} kHz ({100 * p99 / self.REFERENCE_HZ:.1f}%)",
+                               f"{lower:+.0f} to {upper:+.0f} Hz", f"{exceed_text}%")
+
+
       def install(tb, centre_hz, stations_file):
           """Called by the generated Qt main, after binding the runtime demod setters."""
+          flow = str(Path(__file__).resolve().parents[1])
+          if flow not in sys.path:
+              sys.path.insert(0, flow)
+          from fm_waterfall import SpectrumZones, Waterfall
+
           controls = OperatorControls(tb.dm, centre_hz, stations_file)
           table = MeasurementTable(tb.record_view)
+          card = DeviationCard(tb.dm.core.deviation_state, tb.record_view)
+          controls.demod_changed.connect(card.refresh)
+          tb.operator_controls = controls
+          tb.measurement_table = table
+          tb.deviation_card = card
           notice = QtWidgets.QLabel(
               "FOR SCREENING ONLY · uncalibrated dBFS · shaded spectrum edges are outside the usable zone"
           )
@@ -361,21 +420,31 @@ blocks:
           grid.addWidget(notice, 0, 0, 1, 2)
           grid.addWidget(controls, 1, 0, 1, 2)
           grid.addWidget(table, 4, 0, 1, 2)
+          grid.addWidget(card, 5, 0, 1, 2)
+          grid.setRowStretch(2, 5)
+          grid.setRowStretch(4, 4)
+          tb._spectrum_view_win.setMinimumHeight(240)
 
           # Freeze the spectrum RF scale so the edge shading always matches the data.
           tb.spectrum_view.enable_menu(False)
           canvas = next((widget for widget in tb._spectrum_view_win.findChildren(QtWidgets.QWidget)
                          if widget.inherits("QwtPlotCanvas")), None)
+          centre_mhz = centre_hz / 1e6
+          tb.waterfall = Waterfall(tb.waterfall_view, canvas, centre_mhz, controls.current)
+          grid.addWidget(tb.waterfall, 3, 0, 1, 2)
           if canvas is not None:
               canvas.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
-              tb.spectrum_zones = SpectrumZones(canvas)
+              tb.spectrum_zones = SpectrumZones(canvas, centre_mhz, controls.current)
           else:
               print("warning: fm_full: spectrum canvas unavailable for edge/DC shading", file=sys.stderr, flush=True)
 
-          # Discrete position markers, with -200 dBFS (absent) clipped below the plot.
-          for line, symbol in ((3, 0), (4, 1)):  # QwtSymbol::Ellipse, QwtSymbol::Rect
-              tb.detection_view.set_line_style(line, int(QtCore.Qt.NoPen))
-              tb.detection_view.set_line_marker(line, symbol)
+          def update_selection():
+              tb.waterfall.set_selection(controls.current)
+              if canvas is not None:
+                  tb.spectrum_zones.set_selection(controls.current)
+
+          controls.demod_changed.connect(update_selection)
+
   states:
     bus_sink: false
     bus_source: false
@@ -423,6 +492,7 @@ blocks:
     centre_hz: 'cli.centre_hz()'
     sample_rate: '20000000'
     stations_file: 'cli.params()[''stations'']'
+    measurement_min_margin_db: 'cli.params()[''measurement_min_margin_db'']'
   states:
     bus_sink: false
     bus_source: false
@@ -442,7 +512,7 @@ blocks:
     minoutbuf: '0'
     enabled: 'cli.params()[''demod'']'
     freq_mhz: 'cli.params()[''freq_mhz'']'
-    volume: '0.5'
+    volume: '0.02'
     centre_hz: 'cli.centre_hz()'
     sample_rate: '20000000'
   states:
@@ -473,6 +543,7 @@ blocks:
     gains: 'cli.params()[''gains'']'
     source_detail: 'cli.params()[''source_detail'']'
     expect_demod: 'True'
+    measurement_min_margin_db: 'cli.params()[''measurement_min_margin_db'']'
   states:
     bus_sink: false
     bus_source: false
@@ -524,6 +595,47 @@ blocks:
     - 72
     rotation: 0
     state: enabled
+- name: waterfall_view
+  id: epy_block
+  parameters:
+    _source_code: |
+      """Pass a bounded queue of PSD windows to Qt without touching a widget from GNU Radio."""
+      from collections import deque
+      from threading import Lock
+
+      import pmt
+      from gnuradio import gr
+
+
+      class blk(gr.basic_block):
+          def __init__(self):
+              super().__init__("PSD history to Qt", in_sig=None, out_sig=None)
+              self._lock = Lock()
+              self._pending = deque(maxlen=32)
+              self._window_key = pmt.intern("window")
+              self._psd_key = pmt.intern("psd_dbfs")
+              port = pmt.intern("psd_window")
+              self.message_port_register_in(port)
+              self.set_msg_handler(port, self.handle)
+
+          def handle(self, msg):
+              values = pmt.dict_ref(msg, self._psd_key, pmt.PMT_NIL)
+              number = pmt.dict_ref(msg, self._window_key, pmt.PMT_NIL)
+              if not pmt.is_f32vector(values) or not pmt.is_integer(number):
+                  return
+              item = (pmt.to_long(number), pmt.to_python(values))
+              with self._lock:
+                  self._pending.append(item)
+
+          def take(self):
+              with self._lock:
+                  pending = tuple(self._pending)
+                  self._pending.clear()
+              return pending
+  states:
+    coordinate: [1016, 170]
+    rotation: 0
+    state: enabled
 - name: spectrum_view
   id: qtgui_vector_sink_f
   parameters:
@@ -554,7 +666,7 @@ blocks:
     color3: '"red"'
     color4: '"dark blue"'
     width4: '2'
-    gui_hint: '2,0,1,1'
+    gui_hint: '2,0,1,2'
   states:
     bus_sink: false
     bus_source: false
@@ -564,38 +676,14 @@ blocks:
     - 264
     rotation: 0
     state: enabled
-- name: detection_view
-  id: qtgui_vector_sink_f
+- name: discard_channel_display
+  id: blocks_null_sink
   parameters:
+    alias: ''
+    comment: 'Drain the per-channel display streams; the operator panel uses the spectrum and recorded measurements.'
+    type: 'float'
     vlen: '197'
-    x_start: '(cli.centre_hz() - 9800000) / 1e6'
-    x_step: '0.1'
-    x_axis_label: 'RF position'
-    x_units: 'MHz'
-    y_axis_label: 'Power'
-    y_units: 'dBFS'
-    ref_level: '0'
-    grid: 'True'
-    autoscale: 'False'
-    average: '1.0'
-    ymin: '-120'
-    ymax: '0'
-    update_time: '0.09'
-    showports: 'False'
-    legend: 'True'
-    name: 'Detection (per channel)'
-    nconnections: '5'
-    label1: 'Channel power'
-    label2: 'Local floor'
-    label3: 'Floor + threshold'
-    label4: 'Detected'
-    label5: 'Licensed, not detected'
-    color1: '"blue"'
-    color2: '"dark green"'
-    color3: '"red"'
-    color4: '"black"'
-    color5: '"magenta"'
-    gui_hint: '2,1,1,1'
+    num_inputs: '5'
   states:
     bus_sink: false
     bus_source: false
@@ -605,63 +693,17 @@ blocks:
     - 416
     rotation: 0
     state: enabled
-- name: ref
-  id: epy_block
+- name: discard_deviation_trace
+  id: blocks_null_sink
   parameters:
     alias: ''
     affinity: ''
-    comment: ''
-    maxoutbuf: '0'
-    minoutbuf: '0'
-    _source_code: |
-      """One constant 75 kHz reference sample for each demod trace sample."""
-      import numpy as np
-      from gnuradio import gr
-
-
-      class blk(gr.sync_block):
-          def __init__(self):
-              super().__init__("75 kHz deviation reference", in_sig=[np.float32], out_sig=[np.float32])
-
-          def work(self, input_items, output_items):
-              output_items[0].fill(75_000)
-              return len(output_items[0])
-  states:
-    bus_sink: false
-    bus_source: false
-    bus_structure: null
-    coordinate:
-    - 744
-    - 760
-    rotation: 0
-    state: enabled
-- name: trace
-  id: qtgui_time_sink_x
-  parameters:
-    alias: ''
-    affinity: ''
-    comment: ''
+    comment: 'Drain the demodulator diagnostic streams; the operator card uses gated records.'
     maxoutbuf: '0'
     minoutbuf: '0'
     type: 'float'
-    name: '"Deviation per 20 ms window (ungated)"'
-    srate: '50'
-    size: '100'
-    ylabel: 'Deviation'
-    yunit: '"Hz"'
-    ymin: '0'
-    ymax: '150000'
-    nconnections: '3'
-    update_time: '0.09'
-    grid: 'True'
-    entags: 'False'
-    autoscale: 'False'
-    ctrlpanel: 'False'
-    legend: 'True'
-    label1: 'p99 Hz'
-    label2: 'Peak Hz'
-    label3: '75 kHz reference'
-    gui_hint: '3,0,1,2'
+    vlen: '1'
+    num_inputs: '2'
   states:
     bus_sink: false
     bus_source: false
@@ -711,6 +753,10 @@ connections:
   - 'records'
   - 'psd_window'
 - - 'psd'
+  - 'psd_window'
+  - 'waterfall_view'
+  - 'psd_window'
+- - 'psd'
   - 'psd_block'
   - 'records'
   - 'psd_block'
@@ -740,23 +786,23 @@ connections:
   - '3'
 - - 'psd'
   - '4'
-  - 'detection_view'
+  - 'discard_channel_display'
   - '0'
 - - 'psd'
   - '5'
-  - 'detection_view'
+  - 'discard_channel_display'
   - '1'
 - - 'psd'
   - '6'
-  - 'detection_view'
+  - 'discard_channel_display'
   - '2'
 - - 'psd'
   - '7'
-  - 'detection_view'
+  - 'discard_channel_display'
   - '3'
 - - 'psd'
   - '8'
-  - 'detection_view'
+  - 'discard_channel_display'
   - '4'
 - - 'dm'
   - '0'
@@ -764,20 +810,12 @@ connections:
   - '0'
 - - 'dm'
   - '1'
-  - 'trace'
+  - 'discard_deviation_trace'
   - '0'
 - - 'dm'
   - '2'
-  - 'trace'
+  - 'discard_deviation_trace'
   - '1'
-- - 'dm'
-  - '1'
-  - 'ref'
-  - '0'
-- - 'ref'
-  - '0'
-  - 'trace'
-  - '2'
 
 metadata:
   file_format: 1

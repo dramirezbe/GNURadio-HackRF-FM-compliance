@@ -32,6 +32,8 @@ def parse(argv, *, headless):
     parser.add_argument("--amp", type=int, choices=(0, 14))
     parser.add_argument("--lna", type=int, choices=range(0, 41, 8))
     parser.add_argument("--vga", type=int, choices=range(0, 63, 2), metavar="DB")
+    parser.add_argument("--measurement-min-margin-db", type=float, default=20.0, metavar="DB",
+                        help="minimum PSD margin for OBW and deviation (default: %(default)g dB)")
     parser.add_argument("--synth-gain", type=float, metavar="DB")
     parser.add_argument("--synth-strong-demod", action="store_true",
                         help="raise the CNR of selected synthetic deviation fixtures")
@@ -48,6 +50,8 @@ def parse(argv, *, headless):
         parser.error("synthetic settings apply only to --synth")
     if args.synth_gain is not None and not math.isfinite(args.synth_gain):
         parser.error("--synth-gain must be finite")
+    if not math.isfinite(args.measurement_min_margin_db) or args.measurement_min_margin_db < 0:
+        parser.error("--measurement-min-margin-db must be finite and non-negative")
     if args.seconds is not None and (not math.isfinite(args.seconds) or not 1 / FS <= args.seconds < 2**62 / FS):
         parser.error("--seconds must be finite and represent at least one sample")
     if headless and args.seconds is None:
@@ -97,6 +101,7 @@ def configure(argv, *, headless=False):
                 synth_strong_demod=args.synth_strong_demod, demod=args.demod or args.freq is not None,
                 freq_mhz=freq, work=str(work), gains=gains, source_detail=detail, run_id=run_id,
                 started_utc=started.isoformat(), stations=str(STATIONS),
+                measurement_min_margin_db=args.measurement_min_margin_db,
                 **(gains or dict(amp_db=None, lna_db=None, vga_db=None)))
 
 
@@ -130,12 +135,14 @@ def run_headless(config):
     tb.src = fm_source(source=p["source"], meta=p["meta"], db_capture=p["capture"], amp_db=p["amp_db"],
                        lna_db=p["lna_db"], vga_db=p["vga_db"], work=p["work"], synth_gain_db=p["synth_gain_db"],
                        sample_limit=p["sample_limit"], synth_strong_demod=p["synth_strong_demod"])
-    tb.psd = fm_psd(centre_hz=p["centre_hz"], sample_rate=FS, stations_file=p["stations"])
+    tb.psd = fm_psd(centre_hz=p["centre_hz"], sample_rate=FS, stations_file=p["stations"],
+                    measurement_min_margin_db=p["measurement_min_margin_db"])
     tb.dm = fm_demod(centre_hz=p["centre_hz"], sample_rate=FS, enabled=p["demod"], freq_mhz=p["freq_mhz"])
     tb.records = fm_records(source=p["source"], centre_hz=p["centre_hz"], sample_rate=FS,
                             stations_file=p["stations"], work=p["work"], run_id=p["run_id"],
                             started_utc=p["started_utc"], seconds=p["seconds"], gains=p["gains"],
-                            source_detail=p["source_detail"], expect_demod=True)
+                            source_detail=p["source_detail"], expect_demod=True,
+                            measurement_min_margin_db=p["measurement_min_margin_db"])
     configure_demod(tb.dm)
     # fm_source limits finite runs before the quality split. A second wideband head adds a copy
     # and a small scheduler buffer between the stamp and its consumers.

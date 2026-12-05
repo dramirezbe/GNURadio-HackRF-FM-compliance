@@ -6,11 +6,9 @@ One HackRF One feeds both branches for FM screening in Manizales, Caldas. The PS
 The on-demand demodulator measures deviation and carrier offset for one selected station and plays mono audio.
 Power is in uncalibrated dBFS. The flow reports measurements, not compliance verdicts.
 
-> **Validation status.** The synthetic end-to-end checks pass. Two 12 s headless live runs on 105.7 MHz kept up
-> without visible overflows after the source and DSP throughput fixes. The station's margin was below 20 dB,
-> so its deviation was not reported as valid. A 60 s headless PSD-only run also kept up without visible overflows.
-> The 60 s Qt run with demodulation on revealed receiver overflows, an audio underrun and a detection plot that
-> stayed at zero despite correct PSD records. Qt acceptance is still pending.
+> **Live baseline.** Before the single-spectrum change, the 30 s integrated Qt run on 95.7 MHz processed all
+> 300 PSD windows without visible receiver overflows. One audio underrun was reported. The deviation card was
+> exercised with the diagnostic 10 dB gate because the margin was below the default 20 dB.
 
 ## Run from this folder
 
@@ -25,12 +23,28 @@ uv run python generated/fm_full.py --synth
 
 The headless launcher requires `--seconds` and does not open Qt or the audio device. The Qt panel runs until
 closed unless `--seconds` is supplied. Demod starts off unless you pass `--freq MHZ` or `--demod`. In the panel
-choose a licensed station or use Manual with a 100 kHz step. The plots update every PSD window, and the
-measurement table updates when a measurement block is written.
+choose a licensed station or use Manual with a 100 kHz step. Audio starts at 2% in this panel without changing
+system volume. The full-width spectrum updates every PSD window and overlays the detected channels, local
+noise floor and adaptive threshold. Just below it, the waterfall shows about 10 s of the same PSD, newest
+at the top. Its dBFS color scale stays fixed, and its frequency marker follows the selected channel on both
+plots. The measurement table updates when a block is written. The deviation card shows
+the block P99 and its percentage of the ±75 kHz reference, the signed central 99% range, and the percentage
+of valid MPX samples outside that reference. It clears on retune or demod-off and shows the reason when a
+measurement is unavailable. The diagnostic peak and carrier offset remain in the records, not the main table.
+
+The table checks the national ANE catalog by broadcast frequency. SQLite is opened read-only at startup and
+only rows in `88 <= frecuencia_mhz < 108` MHz are read into memory. A local match uses Manizales (DANE `17001`)
+or its listed service area. For a signal with no local match, the national candidate count appears after two
+consecutive complete blocks with at least 50% presence each. A frequency match does not identify a transmitter.
+If the catalog cannot be read, measurement continues and the comparison is marked unavailable.
 
 Choose exactly one of `--synth`, `--database` or `--real`. Database mode loops a cached SigMF capture
 (`--capture N`) or a local pair (`--meta PATH`). Real mode requires exclusive access to the HackRF and accepts
 `--amp`, `--lna` and `--vga`. The planned live checks use `--amp 14 --lna 16 --vga 14` temporarily.
+
+Both launchers accept `--measurement-min-margin-db DB` for the OBW and deviation validity gates. The default
+is 20 dB. Use `--measurement-min-margin-db 10` for the margin trial. This does not change detection or the
+minimum 50% presence for OBW. The effective threshold is written to the records and summary.
 
 Runs write `records.ndjson` every 100 PSD windows (about 10 s) and `summary.json` on shutdown under
 `runs/<run_id>/` or `--work PATH`. The last partial block is included if it contains a complete PSD window.
@@ -42,7 +56,9 @@ Both files say `FOR SCREENING ONLY`.
 |---|---|
 | [`grc/fm_full.grc`](grc/fm_full.grc), [`grc/blocks/`](grc/blocks/) | Qt graph and reusable source, PSD, demod and records blocks. |
 | [`docs/contracts.md`](docs/contracts.md) | Measurement formulas, validity gates, message types and output schema. |
-| [`tools/verify_full.py`](tools/verify_full.py) | Pending synthetic end-to-end verification, with no interface or audio device. |
+| [`tools/verify_full.py`](tools/verify_full.py) | Synthetic end-to-end verification, with no interface or audio device. |
+| [`tools/verify_ane.py`](tools/verify_ane.py) | Headless verification of FM-only catalog loading, persistence, and matching in the records. |
+| [`tools/verify_single_spectrum.py`](tools/verify_single_spectrum.py) | Synthetic offscreen verification of the spectrum, waterfall, table, deviation card and 2% startup volume, with no audio playback. |
 | `Full_DSP_Pipeline_legacy.md` | Earlier whiteboard design, kept as reference. The plan supersedes it. |
 | `manizales_stations.json` | The 13 FM stations expected in Manizales (DANE 17001). Supplies the chooser and licence metadata. |
 | `db_ANE/stations.db`, `db_ANE/stations.csv` | FM technical plan of the ANE (Appendix A, 2026): 2801 stations in Colombia. The database keeps its original Spanish table and column names. |

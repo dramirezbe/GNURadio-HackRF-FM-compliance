@@ -85,6 +85,16 @@ blocks:
     - 210
     rotation: 0
     state: enabled
+- name: measurement_min_margin_db
+  id: parameter
+  parameters:
+    label: Measurement minimum margin (dB)
+    value: '20.0'
+    type: real
+  states:
+    coordinate: [-250, -210]
+    rotation: 0
+    state: enabled
 - name: psd_taps
   id: variable
   parameters:
@@ -251,7 +261,6 @@ blocks:
       THR_MIN_DB = 3.0
       FLOOR_PERCENTILE = 10.0
       OBW_MIN_FRACTION = 0.5
-      OBW_MIN_MARGIN_DB = 20.0
       OBW_LO, OBW_HI = 0.005, 0.995
       ABSENT_DBFS = -200.0
       BLOCK_S = BLOCK_WINDOWS * WINDOW / FS   # 9.99424 s
@@ -360,12 +369,13 @@ blocks:
       class blk(gr.sync_block):
           """One window in, nine display vectors out; psd_window and psd_block messages."""
 
-          def __init__(self, centre_hz=97700000, sample_rate=20000000, stations_file=""):
+          def __init__(self, centre_hz=97700000, sample_rate=20000000, stations_file="", measurement_min_margin_db=20.0):
               super().__init__("fm_psd analysis", in_sig=[(np.float32, N)],
                                out_sig=[(np.float32, N)] * 4 + [(np.float32, NPOS)] * 5)
               if int(sample_rate) != FS:
                   raise ValueError("fm_psd needs 20 000 000 S/s")
               self.centre_hz = int(centre_hz)
+              self.measurement_min_margin_db = float(measurement_min_margin_db)
               self.geo = geometry(self.centre_hz)
               self.licensed = licensed_positions(self.centre_hz, stations_file)
               self.message_port_register_out(pmt.intern("psd_window"))
@@ -492,7 +502,7 @@ blocks:
               for i in range(NPOS):
                   if det_frac[i] < OBW_MIN_FRACTION:
                       status.append("not_measured")
-                  elif not (margin[i] >= OBW_MIN_MARGIN_DB):
+                  elif not (margin[i] >= self.measurement_min_margin_db):
                       status.append("invalid_low_margin")
                   else:
                       status.append("ok")
@@ -526,6 +536,7 @@ blocks:
     centre_hz: centre_hz
     sample_rate: sample_rate
     stations_file: stations_file
+    measurement_min_margin_db: measurement_min_margin_db
     alias: ''
     affinity: ''
     comment: ''

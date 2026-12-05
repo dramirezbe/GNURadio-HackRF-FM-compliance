@@ -42,6 +42,7 @@ LICENSE_KEYS = (
     "call_sign", "station_class", "power_kw", "status", "licensed_in", "licensed_dane", "ane_id",
 )
 DEV_NUMBERS = ("dev_p99_hz", "dev_peak_hz", "dev_offset_hz")
+DEV_SUMMARY_NUMBERS = ("dev_range_lo_hz", "dev_range_hi_hz", "dev_over_75khz_pct")
 DEV_COUNTS = ("dev_valid_windows", "dev_total_windows")
 
 
@@ -163,6 +164,18 @@ def check_record(row, label, summary, started, windows, licenses, stations, powe
             f"{label}: wrong UTC block start")
 
     expected_license = licenses.get(freq)
+    local_matches = row["ane_local_matches"]
+    if expected_license is not None:
+        require(row["ane_match"] == "local" and isinstance(local_matches, list)
+                and any(match["call_sign"] == expected_license["call_sign"]
+                        and match["status"] == expected_license["status"] for match in local_matches),
+                f"{label}: missing local catalog match")
+    else:
+        # No baseline scenario contains two complete blocks. Synthetic signals off the local list
+        # must not be confirmed by national lookup on the first (or only partial) block.
+        require(row["ane_match"] == "pending" and local_matches == [],
+                f"{label}: unexpected catalog state before persistence")
+    require(row["ane_candidate_count"] is None, f"{label}: premature national candidate count")
     require(row["licensed"] is (expected_license is not None) and row["license"] == expected_license,
             f"{label}: wrong license join")
     require(row["edge"] is (abs(round(freq * 1e6) - CENTRE) > 8_000_000), f"{label}: wrong edge flag")
@@ -209,8 +222,11 @@ def check_deviation(row, label, scenario):
     reason = scenario.expected_reason if scenario else None
     require((row["dev_status"], row["dev_reason"]) == (status, reason),
             f"{label}: expected deviation {(status, reason)}, got {(row['dev_status'], row['dev_reason'])}")
+    session = row["dev_session"]
+    require((session is None if status == "not_measured" else type(session) is int and session >= 0),
+            f"{label}: unexpected demod session {session!r}")
     if status != "ok":
-        require(all(row[key] is None for key in (*DEV_NUMBERS, *DEV_COUNTS)),
+        require(all(row[key] is None for key in (*DEV_NUMBERS, *DEV_SUMMARY_NUMBERS, *DEV_COUNTS)),
                 f"{label}: invalid/unmeasured deviation fields must be null")
         if reason == "low_margin":
             require(row["margin_db"] < 20, f"{label}: low-margin gate applied above 20 dB")
@@ -221,6 +237,9 @@ def check_deviation(row, label, scenario):
     require(row["margin_db"] >= 20, f"{label}: deviation accepted below the 20 dB gate")
     p99, peak, offset = (row[key] for key in DEV_NUMBERS)
     require(all(finite(x) for x in (p99, peak, offset)), f"{label}: missing or nonfinite deviation values")
+    lo, hi, over = (row[key] for key in DEV_SUMMARY_NUMBERS)
+    require(all(finite(x) for x in (lo, hi, over)) and lo < 0 < hi and 0 <= over <= 100,
+            f"{label}: invalid signed range or exceedance {lo!r} {hi!r} {over!r}")
     require(abs(p99 - scenario.deviation_hz) <= 3000,
             f"{label}: deviation p99 {p99:.0f} Hz vs. truth {scenario.deviation_hz} Hz (±3 kHz)")
     require(peak >= p99 > 0 and abs(offset) <= 200, f"{label}: inconsistent peak or carrier offset {offset:.0f} Hz")

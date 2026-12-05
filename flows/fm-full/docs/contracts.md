@@ -195,7 +195,7 @@ For each position `i` in the block:
 - No floor subtraction.
 - Status, in this order:
   1. `not_measured` if `detection_fraction < 0.5`;
-  2. `invalid_low_margin` if `margin_db < 20 dB` or `margin_db` is `null` (no floor window);
+  2. `invalid_low_margin` if `margin_db < measurement_min_margin_db` or `margin_db` is `null` (no floor window);
   3. `ok` otherwise (`obw_khz` is a number; otherwise `null`).
 
 ## 10. Demodulation (`fm_demod`, on demand)
@@ -221,11 +221,15 @@ samples `[k·199 884 800, (k+1)·199 884 800)`. A demod window belongs to the bl
 
 ## 11. Deviation aggregation (`fm_records`, per block and demodulated position)
 
-Over the **valid** demod windows of the block (section 10):
+Over the **valid** demod windows of the block (section 10). If a frequency was visited more than once in the
+block, only its latest tuning/enable session is aggregated, so returning to a frequency never mixes visits.
 
 | Field | Definition |
 |---|---|
 | `dev_p99_hz` | 99th percentile of the window `p99_hz` values |
+| `dev_range_lo_hz`, `dev_range_hi_hz` | 0.5th and 99.5th percentiles of pooled signed `d` samples, from a merged histogram with 250 Hz centers (±125 Hz sample quantization) |
+| `dev_over_75khz_pct` | `100 × count(abs(d) > 75000) / valid sample count`; exact count before histogram quantization |
+| `dev_session` | most recent tuning/enable session observed for this frequency in the block, or `null` if not measured |
 | `dev_peak_hz` | maximum of the window `peak_hz` values (**report only**, not used for judgement: multipath clicks) |
 | `dev_offset_hz` | median of the window `offset_hz` values |
 | `dev_valid_windows` | number of valid windows |
@@ -234,13 +238,14 @@ Over the **valid** demod windows of the block (section 10):
 Gate, in this order:
 
 1. position not demodulated in the block → `dev_status: "not_measured"`, all values `null`;
-2. block margin of that position (section 8) below 20 dB or `null` (no floor window) → `invalid`,
+2. block margin of that position (section 8) below `measurement_min_margin_db` or `null` (no floor window) → `invalid`,
    `dev_reason: "low_margin"`, values `null`;
 3. no valid window → `invalid`, `dev_reason: "no_valid_windows"`, values `null`;
 4. otherwise `ok`, `dev_reason: null`.
 
-In `fm_demod_test` (no PSD, no records) the same values are shown **ungated**.
-For an invalid measurement, all five aggregate fields are `null`, including the two window counts.
+`fm_demod_test` (no PSD, no records) retains its **ungated** P99 and peak traces.
+For an invalid measurement, the numeric measurements and both window counts are `null`. The session remains
+available to tie the reason to the active selection.
 
 ## 12. PMT messages
 
@@ -317,6 +322,9 @@ measurement table of the panel.
 | `peak_hz` | f64 | Hz | section 10 |
 | `p99_hz` | f64 | Hz | section 10 |
 | `offset_hz` | f64 | Hz | section 10 |
+| `session` | u64 | | tuning/enable generation, stable within a continuous visit |
+| `hist_start_hz`, `hist_step_hz`, `hist_counts` | int, int, u16 vector | Hz, Hz, samples | first occupied center, 250 Hz step and counts for the signed `d` histogram; supplied for valid windows |
+| `over_75khz_count` | u32 | samples | exact count of valid window samples with `abs(d) > 75000` |
 | `startup` | bool | | section 10 |
 | `phase_near_wrap` | bool | | section 10 |
 | `nonfinite` | bool | | section 10 |
@@ -351,6 +359,9 @@ Fields:
 | `edge` | bool | edge zone (never detected) |
 | `licensed` | bool | listed in `manizales_stations.json` |
 | `license` | object or null | `call_sign`, `station_class`, `power_kw` (licensed power, not comparable with dBFS), `status` (`ASIGNADO` or `PROYECTADO`), `licensed_in`, `licensed_dane`, `ane_id`; `null` if not listed |
+| `ane_match` | str | `local`, `pending`, `national_candidates`, `no_catalog_match`, `catalog_unavailable` or `not_evaluated` |
+| `ane_candidate_count` | int or null | national candidates after persistence when there is no local match; `0` for `no_catalog_match`, `null` before confirmation or when not applicable |
+| `ane_local_matches` | list | local matches with `ane_id`, `freq_mhz`, `status`, `call_sign`, `licensed_in` and `licensed_dane`; empty unless the comparison is `local` |
 | `detection_fraction` | float | section 8 |
 | `channel_power_dbfs` | float or null | section 8 |
 | `local_floor_dbfs` | float or null | section 8 |
@@ -361,6 +372,8 @@ Fields:
 | `dev_status` | str | `ok`, `invalid` or `not_measured` (section 11) |
 | `dev_reason` | str or null | `low_margin`, `no_valid_windows`, or `null` |
 | `dev_p99_hz` | float or null | section 11 |
+| `dev_range_lo_hz`, `dev_range_hi_hz`, `dev_over_75khz_pct` | float or null | section 11 |
+| `dev_session` | int or null | section 11 |
 | `dev_peak_hz` | float or null | section 11, report only |
 | `dev_offset_hz` | float or null | section 11 |
 | `dev_valid_windows` | int or null | section 11 |
@@ -369,6 +382,7 @@ Fields:
 | `overflows` | int or null | run-to-date overflow count (section 2) |
 | `dc_i`, `dc_q` | float | run-level DC estimate (section 2) |
 | `amp_db`, `lna_db`, `vga_db` | int or null | gains; `null` unless `source` is `hackrf` |
+| `measurement_min_margin_db` | float | effective minimum PSD margin for OBW and deviation |
 | `quality_flags` | list of str | subset of `clipping`, `weak_peak`, `overflow` (block has overflows), `loop_boundary` (block contains a wrap) |
 
 Example (one line, wrapped here for reading; in the file it is a single line):
@@ -380,12 +394,16 @@ Example (one line, wrapped here for reading; in the file it is a single line):
  "freq_mhz": 99.7, "edge": false, "licensed": true,
  "license": {"call_sign": "HJB65", "station_class": "C", "power_kw": 5.0, "status": "ASIGNADO",
              "licensed_in": "VILLAMARÍA", "licensed_dane": "17873", "ane_id": 840},
+ "ane_match": "local", "ane_candidate_count": null,
+ "ane_local_matches": [{"ane_id": 840, "freq_mhz": 99.7, "status": "ASIGNADO", "call_sign": "HJB65",
+                        "licensed_in": "VILLAMARÍA", "licensed_dane": "17873"}],
  "detection_fraction": 1.0, "channel_power_dbfs": -38.41, "local_floor_dbfs": -61.02,
  "threshold_db": 3.0, "margin_db": 22.6, "obw_khz": 182.4, "obw_status": "ok",
  "dev_status": "ok", "dev_reason": null, "dev_p99_hz": 52310.5, "dev_peak_hz": 61822.0,
+ "dev_session": 1, "dev_range_lo_hz": -50800.0, "dev_range_hi_hz": 53400.0, "dev_over_75khz_pct": 0.0,
  "dev_offset_hz": -842.1, "dev_valid_windows": 498, "dev_total_windows": 499,
  "clip_pct": 0.0, "overflows": 0, "dc_i": 0.0012, "dc_q": -0.0008,
- "amp_db": 14, "lna_db": 32, "vga_db": 20, "quality_flags": []}
+ "amp_db": 14, "lna_db": 32, "vga_db": 20, "measurement_min_margin_db": 20.0, "quality_flags": []}
 ```
 
 The values above are illustrative (the format, not a measurement).
@@ -405,6 +423,7 @@ Written once at the end of the run (finite run or window closed). Fields:
 | `sample_rate_hz` | int | 20 000 000 |
 | `baseband_filter_hz` | int | 20 000 000 |
 | `gains` | object or null | `amp_db`, `lna_db`, `vga_db` (`null` unless `hackrf`) |
+| `measurement_min_margin_db` | float | effective minimum PSD margin for OBW and deviation |
 | `fft_size` | int | 8192 |
 | `window_s_actual` | float | 0.0999424 |
 | `block_windows` | int | 100 |
@@ -426,6 +445,7 @@ Example:
  "mark": "FOR SCREENING ONLY", "screening_only": true, "source": "hackrf",
  "source_detail": {}, "centre_hz": 97700000, "sample_rate_hz": 20000000,
  "baseband_filter_hz": 20000000, "gains": {"amp_db": 14, "lna_db": 32, "vga_db": 20},
+ "measurement_min_margin_db": 20.0,
  "fft_size": 8192, "window_s_actual": 0.0999424, "block_windows": 100, "block_s": 9.99424,
  "run": {"seconds_requested": 60, "seconds_actual": 60.02, "windows": 600, "blocks": 6,
          "partial_block_windows": 0},
@@ -473,7 +493,7 @@ The values above are illustrative.
 | Global floor percentile | 10 | % | global floor (context) |
 | Percentile / median method | numpy default (linear interpolation; even-count median = mean of the two middle values, in the units the section states) | | all |
 | OBW minimum detection fraction | 0.5 | fraction of windows | OBW |
-| OBW minimum margin | 20 | dB | OBW, deviation gate |
+| Measurement minimum margin | 20 by default | dB | OBW and deviation gate; both launchers accept `--measurement-min-margin-db` |
 | OBW analysis half width | 150 000 | Hz | OBW |
 | OBW low / high points | 0.5 / 99.5 | % | OBW |
 | Demod decimation | 50 | | demod |
@@ -511,19 +531,29 @@ No verdicts are shown; only measurements next to references.
 
 | Element | Contract |
 |---|---|
-| Spectrum plot | `qtgui.vector_sink_f`, 8192 points, x = RF MHz, y −120…0 dBFS. Lines: `psd_dbfs`; `floor_bin_dbfs` and `thr_bin_dbfs` = local floor and floor + threshold of the position that owns each bin, converted to per-bin scale by `− 10·log10(bins_total)` of that channel (step shape; `NaN`→ −200 where unavailable); `det_bin_dbfs` = `psd_dbfs` on the bins of detected channels, −200 elsewhere. Edge zone shaded, DC marked. |
-| Detection plot | `qtgui.vector_sink_f`, 197 points, x = position MHz. Lines: `channel_power_dbfs`, `floor_dbfs`, `floor_dbfs + threshold_db`, detected (channel power where detected, −200 elsewhere), licensed not detected (floor + threshold where licensed and not detected, −200 elsewhere). |
-| Refresh | every PSD window (both plots) |
-| Display outputs of `fm_psd` | the four 8192-point and five 197-point float vectors above, as extra output ports, computed from the same window as `psd_window`; display only, never read by records |
+| Full-width spectrum | `qtgui.vector_sink_f`, 8192 points, x = RF MHz, y −120…0 dBFS. Lines: `psd_dbfs`; `floor_bin_dbfs` and `thr_bin_dbfs` = local floor and floor + threshold of the position that owns each bin, converted to per-bin scale by `− 10·log10(bins_total)` of that channel (step shape; `NaN`→ −200 where unavailable); `det_bin_dbfs` = `psd_dbfs` on the bins of detected channels, −200 elsewhere. Edge zone shaded, DC marked. |
+| Waterfall | Below and aligned to the spectrum canvas, with the same RF span and frequency selection. Reuses `psd_dbfs` from `psd_window`; no second FFT. Fixed −110…−40 dBFS scale, 100 windows (~10 s), newest at top. Unfilled or dropped display rows are blank. Peak pooling preserves short or narrow signals when downscaling. |
+| Refresh | every PSD window |
+| Display outputs of `fm_psd` | four 8192-point vectors feed the spectrum. The five 197-point per-position vectors are still available to the standalone PSD diagnostic and are drained in `fm_full`. All nine are computed from the same window as `psd_window` and are never read by records. |
 | Station chooser | `qtgui` chooser built from `manizales_stations.json` at start, labels `"99.7 HJB65"`, sorted by frequency, plus `"manual"`. With `"manual"`, the frequency comes from a `qtgui` entry in MHz (100 kHz step). The demod frequency must be a usable position (section 2). |
-| Demod controls | on/off (default off), volume 0…1 (default 0.5) |
-| Deviation trace | `qtgui.time_sink_f` of the window `p99_hz` (and `peak_hz`), with a constant 75 000 Hz reference line |
-| Measurement table | Qt table in `fm_full`, refreshed by each `record_block` message from `fm_records` (it never aggregates by itself): `freq_mhz`, call sign or `unlisted`, detection %, channel power, margin, OBW and status, `dev_p99_hz`, `dev_offset_hz`, `dev_status`. Rows: the same positions as `records.ndjson`. |
+| Demod controls | on/off (default off), volume 0…1 (default 0.02 in the full panel, independent of system volume) |
+| Deviation card | Latest record matching the active frequency and session. Shows `dev_p99_hz` in kHz and `100 × dev_p99_hz / 75000`, signed range in Hz, and exact exceedance percent. No graph or compliance verdict. Clears immediately on retune or disable, including retuning back to the same frequency. |
+| Measurement table | Qt table in `fm_full`, refreshed by each `record_block` message from `fm_records`: `freq_mhz`, ANE comparison from the record, detection %, channel power, margin, OBW and status. Rows: the same positions as `records.ndjson`. |
+
+### ANE catalog comparison
+
+At initialization `fm_records` reads the national SQLite database in read-only mode, projecting only the
+required columns with `88 <= frecuencia_mhz < 108`. There is no SQLite access in window or block processing.
+Local service means DANE `17001` either on the station or in its service-area table. Local matches are shown
+immediately, regardless of presence. Unmatched signals qualify for the national lookup in memory after two
+consecutive complete 100-window blocks with `detection_fraction >= 0.5` in each. Missing, partial or
+nonqualifying blocks break the streak. Excluded positions are not evaluated. No match means no record at that
+frequency in this copy of the catalog. A match is by frequency, not transmitter identity or a verdict.
 
 ## 17. Out of scope in phase 1
 
-- Rules and alerts (over-modulation, over-bandwidth, ANE "not received", "unlisted", `PROYECTADO` on air): next phase,
-  fed by `records.ndjson`.
+- Alerts and compliance rules (over-modulation, over-bandwidth, inferred absence and projected channels on air):
+  beyond the catalog comparison increment.
 - Pilot 19 kHz, ACR ±200 / ±400 kHz, spectral centroid offset, RDS (gr-rds).
 - Report, WAV evidence clips, SHA256SUMS, per-stage graphs 01–06 and their intermediate files.
 - Automatic gain selection (gains are set by flag). New recordings. Per-station baselines. ppm correction.
@@ -545,7 +575,7 @@ No verdicts are shown; only measurements next to references.
 | Records period | "every 10 s" | one record per block (100 windows = 9.994 s) | Blocks are the unit of aggregation |
 | Clip and peak measured on | not defined | raw samples for clip; DC-removed for peak | Clip is an ADC property |
 | Source quality to records | not defined | `source_status` message (section 12) | `fm_records` only joins messages |
-| Null margin | not defined | treated as below 20 dB (`invalid_low_margin`, `low_margin`) | No floor means no evidence of a strong signal |
+| Null margin | not defined | treated as below the measurement minimum (`invalid_low_margin`, `low_margin`) | No floor means no evidence of a strong signal |
 | Audio LPF | 15 kHz in the architecture | 15 kHz, transition 4 kHz, mono | Removes pilot, stereo and RDS before the speaker |
 | Synth centre | not defined | 97 700 000 Hz, as live | Same raster and DC position as the live run |
 | Window flags vs plan gate | plan: "no `startup` / `phase_near_wrap`; else `invalid`" | flagged windows are dropped; the block is `ok` if at least one valid window remains | Per-window flags, per-block result |
