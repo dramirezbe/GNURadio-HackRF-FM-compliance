@@ -39,7 +39,7 @@ blocks:
     hide: none
     label: Enabled
     value: 'False'
-    type: bool
+    type: ''
   states:
     bus_sink: false
     bus_source: false
@@ -57,7 +57,7 @@ blocks:
     hide: none
     label: Freq MHz
     value: 99.7
-    type: float
+    type: eng_float
   states:
     bus_sink: false
     bus_source: false
@@ -75,7 +75,7 @@ blocks:
     hide: none
     label: Volume
     value: 0.5
-    type: float
+    type: eng_float
   states:
     bus_sink: false
     bus_source: false
@@ -93,7 +93,7 @@ blocks:
     hide: none
     label: Centre Hz
     value: 97700000
-    type: int
+    type: intx
   states:
     bus_sink: false
     bus_source: false
@@ -111,7 +111,7 @@ blocks:
     hide: none
     label: Sample rate
     value: 20000000
-    type: int
+    type: intx
   states:
     bus_sink: false
     bus_source: false
@@ -156,23 +156,22 @@ blocks:
               if problem:
                   lib.refuse(f"demod frequency {freq_mhz} MHz: {problem}")
 
-              self.pre = blocks.copy(gr.sizeof_gr_complex)                  # ungated fan-out of the input
-              self.clock = lib.Clock()                                      # reads t_samples tags, always on
               self.gate = blocks.copy(gr.sizeof_gr_complex)                 # off = nothing downstream runs
+              self.gate.set_min_output_buffer(lib.IQ_BUFFER)
               # Overlap-save FFT form of the same decimating channel filter (same taps): the direct FIR needs about
               # 2 GMAC/s at 20 MS/s input for 1819 taps.
               self.xlate = gr_filter.freq_xlating_fft_filter_ccc(lib.DECIM, [complex(t) for t in lib.channel_taps(self.fs)],
                                                                  0.0, self.fs)
               self.quad = analog.quadrature_demod_cf(self.mpx_rate / (2 * math.pi))
               self.win = lib.Window()
+              self.clock = lib.Clock(self.gate, self.win)                   # lightweight progress while off
               self.audio_lpf = gr_filter.fir_filter_fff(1, lib.audio_taps(self.mpx_rate))
               self.resamp = gr_filter.rational_resampler_fff(lib.RESAMP_INTERP, lib.RESAMP_DECIM)
               self.deemph = analog.fm_deemph(lib.AUDIO_RATE, lib.DEEMPH_TAU_S)
               self.level = blocks.multiply_const_ff(0.0)
 
-              self.connect(self, self.pre)
-              self.connect(self.pre, self.clock)
-              self.connect(self.pre, self.gate, self.xlate, self.quad)
+              self.connect(self, self.clock)
+              self.connect(self, self.gate, self.xlate, self.quad)
               self.connect(self.quad, self.win)
               self.connect(self.quad, self.audio_lpf, self.resamp, self.deemph, self.level)
               self.connect((self.win, 0), (self, 1))
@@ -202,21 +201,24 @@ blocks:
               return True
 
           def set_freq_mhz(self, freq_mhz):
-              if not self._apply_freq(freq_mhz):
-                  return
-              if self.enabled:
-                  self.win.request_retune()
+              with self.win.lock:
+                  if self._apply_freq(freq_mhz) and self.enabled:
+                      self.win.request_retune()
 
           def set_enabled(self, on):
               on = bool(on)
-              if on == self.enabled:
-                  return
-              if on:
-                  self.win.request_start(self.clock.now_t())
-                  self.gate.set_enabled(True)
-              else:
-                  self.gate.set_enabled(False)
-              self.enabled = on
+              with self.win.lock:
+                  if on == self.enabled:
+                      return
+                  if on:
+                      self.win.request_start(self.gate.nitems_read(0) if self.clock.seen else 0)
+                  else:
+                      self.win.disable()
+                  self.gate.set_enabled(on)
+                  self.enabled = on
+
+          def enable_watermarks(self):
+              self.win.emit_watermarks = True
 
           def set_volume(self, volume):
               self.volume = min(1.0, max(0.0, float(volume)))
@@ -268,6 +270,9 @@ blocks:
       window block, one numpy call per 20 ms window."""
       import math
 
+      from collections import deque
+      from threading import RLock
+
       import numpy as np
       import pmt
       from gnuradio import gr
@@ -275,6 +280,7 @@ blocks:
       from gnuradio.fft import window as gr_window
 
       DECIM = 50                          # 20 MS/s -> 400 kS/s
+      IQ_BUFFER = 1 << 18                 # ~13 ms at 20 MS/s
       CHANNEL_CUTOFF_HZ = 115_000.0       # channel FIR (contracts section 10, as fm-deviation)
       CHANNEL_TRANSITION_HZ = 30_000.0
       AUDIO_CUTOFF_HZ = 15_000.0          # audio FIR at 400 kS/s: removes pilot, stereo and RDS
@@ -303,6 +309,8 @@ blocks:
               return "not a number"
           if not math.isfinite(f):
               return "not finite"
+          if abs(f - centre_hz / 1e6) > (USABLE_HALF_HZ + 1) / 1e6:
+              return "outside the usable zone (8 MHz either side of the centre)"
           steps = f * 10.0
           if abs(steps - round(steps)) > 1e-6:
               return "not on the 100 kHz raster"
@@ -327,28 +335,21 @@ blocks:
 
 
       class Clock(gr.sync_block):
-          """Sink at the source rate: reads the t_samples tags and never copies data. now_t() is the source sample
-          index of the last item seen: the last tag value plus the samples since that tag."""
+          """Source-rate tick, without copying samples. Only the gate's consumed input can advance off progress."""
 
-          def __init__(self):
+          def __init__(self, gate, window):
               gr.sync_block.__init__(self, "fm_demod clock", in_sig=[np.complex64], out_sig=None)
-              self.key_t = pmt.intern("t_samples")
+              self.gate = gate
+              self.window = window
+              self.seen = False
               self.set_min_noutput_items(8192)
-              self.last_value = 0
-              self.last_index = 0
-              self.end_index = 0
 
           def work(self, input_items, output_items):
               n = len(input_items[0])
-              start = self.nitems_read(0)
-              for tag in self.get_tags_in_window(0, 0, n, self.key_t):
-                  self.last_index = int(tag.offset)
-                  self.last_value = int(pmt.to_python(tag.value))
-              self.end_index = start + n
+              self.seen = True
+              if self.window.emit_watermarks and not self.window.active:
+                  self.window.off_progress(self.gate)
               return n
-
-          def now_t(self):
-              return self.last_value + (self.end_index - self.last_index)
 
 
       class Window(gr.basic_block):
@@ -361,76 +362,126 @@ blocks:
               gr.basic_block.__init__(self, "fm_demod window", in_sig=[np.float32], out_sig=[np.float32, np.float32])
               self.message_port_register_out(pmt.intern("demod_window"))
               self.key_loop = pmt.intern("loop_boundary")
-              self.set_min_noutput_items(WINDOW)
+              self.key_time = pmt.intern("t_samples")
+              self.lock = RLock()
+              self.active = False
+              self.emit_watermarks = False
+              self.last_watermark = 0
+              self.recent_windows = deque(maxlen=1100)
               self.request = None
               self.freq_mhz = 0.0
-              self.origin = 0.0
+              self.origin = 0
               self.session_base = 0
-              self.buf = []
+              # Scheduler input views expire once consumed. Keep partial MPX windows in owned storage.
+              self.buf = np.empty(WINDOW, dtype=np.float64)
               self.buf_len = 0
               self.discard = 0
               self.startup_left = 0
               self.index = 0
               self.loops = []
-              self.trace_p99 = []
-              self.trace_peak = []
 
           def request_start(self, origin):
               """A new session at the source index origin (enable from off); applied by the next work call."""
-              self.request = ("start", float(origin))
+              with self.lock:
+                  self.active = True
+                  self.request = ("start", int(origin))
+
+          def disable(self):
+              with self.lock:
+                  self.active = False
+                  self.request = None
+                  self.buf_len = 0
+                  self.loops.clear()
+
+          def off_progress(self, gate):
+              with self.lock:
+                  if self.active:
+                      return
+                  # At most ten ticks per second. All pending pre-disable samples are ignored by the window
+                  # block, so no subsequent metric can belong to an interval before this watermark.
+                  step = 1_998_848
+                  mark = (gate.nitems_read(0) // step) * step
+                  if mark > self.last_watermark:
+                      self.last_watermark = mark
+                      msg = _dict([("watermark_samples", pmt.from_uint64(mark))])
+                      self.message_port_pub(pmt.intern("demod_window"), msg)
 
           def request_retune(self):
               """A retune within the session; a pending start is kept (it already discards and resets)."""
-              if self.request is None:
-                  self.request = ("retune", 0.0)
+              with self.lock:
+                  if self.active and self.request is None:
+                      self.request = ("retune", 0)
 
           def forecast(self, noutput_items, ninputs):
-              # One call per 8000 inputs at least: large calls keep the Python overhead off the 400 kS/s path.
-              return [WINDOW] * ninputs
+              # At 400 kS/s these batches avoid thousands of small Python callbacks per second.
+              # Ask for less if the remainder could complete the current discard or measurement.
+              need = min(4096, self.discard or (WINDOW - self.buf_len)) if self.active else 1
+              return [max(1, need)] * ninputs
 
           def general_work(self, input_items, output_items):
+              with self.lock:
+                  return self._work(input_items, output_items)
+
+          def _work(self, input_items, output_items):
               x = input_items[0]
               n = len(x)
+              if not self.active:
+                  self.consume(0, n)
+                  return 0
               base = self.nitems_read(0)
               for tag in self.get_tags_in_window(0, 0, n, self.key_loop):
                   self.loops.append(int(tag.offset))
+              time_tags = [(int(tag.offset), int(pmt.to_python(tag.value)))
+                           for tag in self.get_tags_in_window(0, 0, n, self.key_time)]
               if self.request is not None:
                   kind, origin = self.request
                   self.request = None
                   if kind == "start":
                       self.origin = origin
                       self.session_base = base
-                  self.buf, self.buf_len = [], 0
+                  self.buf_len = 0
                   self.discard = DISCARD
                   self.startup_left = STARTUP_WINDOWS
               pos = 0
-              while pos < n:
+              produced = 0
+              capacity = len(output_items[0])
+              while pos < n and produced < capacity:
                   if self.discard:
                       k = min(self.discard, n - pos)
                       self.discard -= k
                       pos += k
                       continue
                   take = min(WINDOW - self.buf_len, n - pos)
-                  self.buf.append(x[pos:pos + take])
+                  self.buf[self.buf_len:self.buf_len + take] = x[pos:pos + take]
                   self.buf_len += take
                   pos += take
                   if self.buf_len == WINDOW:
-                      self._window(np.concatenate(self.buf).astype(np.float64), base + pos)
-                      self.buf, self.buf_len = [], 0
-              self.consume(0, n)
-              k = min(len(output_items[0]), len(self.trace_p99))
-              output_items[0][:k] = self.trace_p99[:k]
-              output_items[1][:k] = self.trace_peak[:k]
-              del self.trace_p99[:k]
-              del self.trace_peak[:k]
-              return k
+                      for offset, source_index in time_tags:
+                          if self.session_base <= offset < base + pos and source_index >= self.origin:
+                              self.origin = source_index
+                              self.session_base = offset
+                      metric = self._window(self.buf, base + pos)
+                      if metric is not None:
+                          output_items[0][produced], output_items[1][produced] = metric
+                          produced += 1
+                      self.buf_len = 0
+              # If the newest tag lies past the final complete window, carry its time anchor into the next call.
+              for offset, source_index in time_tags:
+                  if self.session_base <= offset < base + pos and source_index >= self.origin:
+                      self.origin = source_index
+                      self.session_base = offset
+              self.consume(0, pos)
+              return produced
 
           def _window(self, x, end_abs):
               start_abs = end_abs - WINDOW
               loop = any(start_abs <= o < end_abs for o in self.loops)
               self.loops = [o for o in self.loops if o >= start_abs]
               # Source time at the window end: origin + 50 x (400 kS/s samples since the session start).
-              t_end = int(round(self.origin + DECIM * (end_abs - self.session_base)))
+              t_end = self.origin + DECIM * (end_abs - self.session_base)
+              if self.emit_watermarks and t_end < self.last_watermark:
+                  return
+              self.last_watermark = max(self.last_watermark, t_end)
               mean = float(np.mean(x))
               dev = np.abs(x - mean)
               peak = float(np.max(dev))
@@ -440,8 +491,6 @@ blocks:
               startup = self.startup_left > 0
               if startup:
                   self.startup_left -= 1
-              self.trace_p99.append(p99)
-              self.trace_peak.append(peak)
               msg = _dict([
                   ("window", pmt.from_uint64(self.index)),
                   ("t_samples", pmt.from_uint64(max(t_end, 0))),
@@ -454,8 +503,10 @@ blocks:
                   ("nonfinite", pmt.from_bool(nonfinite)),
                   ("loop_boundary", pmt.from_bool(loop)),
               ])
+              self.recent_windows.append(msg)
               self.message_port_pub(pmt.intern("demod_window"), msg)
               self.index += 1
+              return p99, peak
   states:
     bus_sink: false
     bus_source: false

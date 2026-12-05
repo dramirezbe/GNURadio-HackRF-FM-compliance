@@ -16,7 +16,7 @@ options:
     placement: (0,0)
     qt_qss_theme: ''
     realtime_scheduling: ''
-    run_options: prompt
+    run: 'True'
     sample_rate: '20000000'
     thread_safe_setters: ''
     title: fm_demod test
@@ -83,6 +83,7 @@ blocks:
       of the panel. Used by the Python Snippet before the flowgraph is built."""
       import argparse
       import json
+      import math
       from datetime import datetime, timezone
       from pathlib import Path
 
@@ -109,16 +110,17 @@ blocks:
           p.add_argument("--vga", type=int, default=None, help="VGA 0..62 step 2 (--real; default 20)")
           p.add_argument("--synth-gain", dest="synth_gain", type=float, default=None,
                          help="synthetic gain in dB before quantisation (--synth; default 0)")
+          p.add_argument("--synth-strong-demod", action="store_true", help="raise the CNR of deviation fixtures")
           p.add_argument("--seconds", type=float, default=None, help="finite run (default: until closed)")
           a = p.parse_args(argv)
           if a.mode != "database" and a.meta is not None:
               p.error("--meta only applies to --database")
           if a.mode != "hackrf" and (a.amp is not None or a.lna is not None or a.vga is not None):
               p.error("--amp, --lna and --vga only apply to --real")
-          if a.mode != "synth" and a.synth_gain is not None:
-              p.error("--synth-gain only applies to --synth")
-          if a.seconds is not None and not a.seconds > 0:
-              p.error("--seconds must be positive")
+          if a.mode != "synth" and (a.synth_gain is not None or a.synth_strong_demod):
+              p.error("synthetic options apply only to --synth")
+          if a.seconds is not None and (not math.isfinite(a.seconds) or a.seconds < 1 / FS):
+              p.error("--seconds must be finite and represent at least one sample")
           return a
 
 
@@ -137,13 +139,14 @@ blocks:
               source={"hackrf": "hackrf", "synth": "synth", "database": "database"}[a.mode],
               meta=str(a.meta.resolve()) if a.meta else "", capture=a.capture,
               synth_gain_db=0.0 if a.synth_gain is None else a.synth_gain,
+              synth_strong_demod=a.synth_strong_demod,
               work=str(work), seconds=a.seconds, **gains))
           print(f"run: {work}", flush=True)
 
 
       def params():
           return dict(_P) if _P else dict(source="synth", meta="", capture=1, amp_db=14, lna_db=32, vga_db=20,
-                                          synth_gain_db=0.0, work="", seconds=None)
+                                          synth_gain_db=0.0, synth_strong_demod=False, work="", seconds=None)
 
 
       def capture_index():
@@ -154,6 +157,17 @@ blocks:
           s = params()["seconds"]
           return 2 ** 62 if s is None else int(round(s * FS))
 
+      def source_samples():
+          return head_samples() if params()["seconds"] is not None else 0
+
+      def centre_hz():
+          p = params()
+          if p["source"] != "database":
+              return 97_700_000
+          import fm_source_lib as lib
+          pair = Path(p["meta"]) if p["meta"] else lib.repository_pair(p["capture"])
+          _, centre, _ = lib.sigmf_check(pair, pair.with_suffix(".sigmf-data"))
+          return centre
 
       def stations():
           """Licensed stations of manizales_stations.json, sorted by frequency (unique)."""
@@ -289,6 +303,8 @@ blocks:
     lna_db: cli.params()['lna_db']
     vga_db: cli.params()['vga_db']
     synth_gain_db: cli.params()['synth_gain_db']
+    synth_strong_demod: cli.params()['synth_strong_demod']
+    sample_limit: cli.source_samples()
     work: cli.params()['work']
   states:
     bus_sink: false
@@ -327,7 +343,7 @@ blocks:
     enabled: demod_on
     freq_mhz: freq_sel
     volume: volume
-    centre_hz: '97700000'
+    centre_hz: cli.centre_hz()
     sample_rate: '20000000'
   states:
     bus_sink: false
@@ -339,20 +355,24 @@ blocks:
     rotation: 0
     state: enabled
 - name: ref
-  id: analog_sig_source_x
+  id: epy_block
   parameters:
     affinity: ''
     alias: ''
     comment: ''
-    amp: '0'
-    freq: '0'
     maxoutbuf: '0'
     minoutbuf: '0'
-    offset: '75000'
-    phase: '0'
-    samp_rate: '50'
-    type: float
-    waveform: analog.GR_CONST_WAVE
+    _source_code: |
+      import numpy as np
+      from gnuradio import gr
+
+      class blk(gr.sync_block):
+          def __init__(self):
+              super().__init__("75 kHz deviation reference", in_sig=[np.float32], out_sig=[np.float32])
+
+          def work(self, input_items, output_items):
+              output_items[0].fill(75_000)
+              return len(output_items[0])
   states:
     bus_sink: false
     bus_source: false
@@ -505,6 +525,10 @@ connections:
   - '2'
   - trace
   - '1'
+- - dm
+  - '1'
+  - ref
+  - '0'
 - - ref
   - '0'
   - trace

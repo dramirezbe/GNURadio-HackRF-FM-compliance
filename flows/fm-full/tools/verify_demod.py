@@ -44,8 +44,6 @@ TOL_OFFSET_HZ = 200.0
 import gnuradio  # noqa: E402  (GNU Radio must be importable)
 from gnuradio import blocks, gr  # noqa: E402
 import pmt  # noqa: E402
-import fm_source  # noqa: E402
-import fm_demod  # noqa: E402
 
 
 def bind(dm):
@@ -91,9 +89,14 @@ class Scenario:
     """A source, a demod and the probes of one top block."""
 
     def __init__(self, source_kwargs, enabled, freq_mhz, centre_hz, volume=0.5, seconds=None):
-        self.src = fm_source.fm_source(**source_kwargs)
-        self.dm = fm_demod.fm_demod(enabled=enabled, freq_mhz=freq_mhz, volume=volume, centre_hz=centre_hz,
-                                    sample_rate=FS)
+        from fm_source import fm_source
+        from fm_demod import fm_demod
+
+        if seconds is not None:
+            source_kwargs = dict(source_kwargs, sample_limit=round(seconds * FS))
+        self.src = fm_source(**source_kwargs)
+        self.dm = fm_demod(enabled=enabled, freq_mhz=freq_mhz, volume=volume, centre_hz=centre_hz,
+                           sample_rate=FS)
         bind(self.dm)
         self.counter = Counter()
         self.collect = Collect(self.counter)
@@ -132,7 +135,7 @@ class Scenario:
 
 
 def synth_kwargs(work):
-    return dict(source="synth", work=str(work), synth_gain_db=0)
+    return dict(source="synth", work=str(work), synth_gain_db=0, synth_strong_demod=True)
 
 
 def median(values):
