@@ -1,0 +1,690 @@
+options:
+  parameters:
+    author: ''
+    catch_exceptions: 'True'
+    category: '[fm-full]'
+    comment: ''
+    copyright: ''
+    description: 'fm-full records: sample-time join of PSD, source quality, and optional demodulation'
+    gen_cmake: 'On'
+    gen_linking: dynamic
+    generate_options: hb
+    hier_block_src_path: '.:'
+    id: fm_records
+    max_nouts: '0'
+    output_language: python
+    placement: (0,0)
+    qt_qss_theme: ''
+    realtime_scheduling: ''
+    run_options: prompt
+    sample_rate: '20000000'
+    thread_safe_setters: ''
+    title: fm-full screening records
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 10
+    - 10
+    rotation: 0
+    state: enabled
+
+blocks:
+- name: source
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Source
+    value: 'synth'
+    type: str
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 20
+    - 90
+    rotation: 0
+    state: enabled
+- name: centre_hz
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Centre Hz
+    value: '97700000'
+    type: intx
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 270
+    - 90
+    rotation: 0
+    state: enabled
+- name: sample_rate
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Sample rate
+    value: '20000000'
+    type: intx
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 520
+    - 90
+    rotation: 0
+    state: enabled
+- name: stations_file
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Stations file
+    value: ''
+    type: str
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 770
+    - 90
+    rotation: 0
+    state: enabled
+- name: work
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Run folder
+    value: ''
+    type: str
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 20
+    - 175
+    rotation: 0
+    state: enabled
+- name: run_id
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Run ID
+    value: ''
+    type: str
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 270
+    - 175
+    rotation: 0
+    state: enabled
+- name: started_utc
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Run start UTC
+    value: ''
+    type: str
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 520
+    - 175
+    rotation: 0
+    state: enabled
+- name: seconds
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Requested seconds
+    value: 'None'
+    type: ''
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 770
+    - 175
+    rotation: 0
+    state: enabled
+- name: gains
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: HackRF gains
+    value: 'None'
+    type: ''
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 20
+    - 260
+    rotation: 0
+    state: enabled
+- name: source_detail
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Source detail
+    value: 'None'
+    type: ''
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 270
+    - 260
+    rotation: 0
+    state: enabled
+- name: expect_demod
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Wait for demod sample progress
+    value: 'False'
+    type: ''
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 520
+    - 260
+    rotation: 0
+    state: enabled
+- name: join
+  id: epy_block
+  parameters:
+    _source_code: |
+      """Join the screening messages by source sample time (contracts sections 8, 10–14)."""
+      import json
+      import math
+      from collections import defaultdict
+      from datetime import datetime, timedelta, timezone
+      from pathlib import Path
+      from statistics import median
+
+      import pmt
+      from gnuradio import gr
+
+
+      FS = 20_000_000
+      FFT_SIZE = 8192
+      WINDOW_SAMPLES = FFT_SIZE * 244
+      BLOCK_WINDOWS = 100
+      BLOCK_SAMPLES = WINDOW_SAMPLES * BLOCK_WINDOWS
+      MIN_MARGIN_DB = 20
+      MARKS = dict(schema_version=1, units="dBFS", calibration="none",
+                   mark="FOR SCREENING ONLY", screening_only=True)
+      LICENSE_FIELDS = ("call_sign", "station_class", "power_kw", "status", "licensed_in", "licensed_dane", "ane_id")
+      GAIN_FIELDS = ("amp_db", "lna_db", "vga_db")
+      PSD_FIELDS = ("freq_mhz", "usable", "detection_fraction", "channel_power_dbfs", "local_floor_dbfs",
+                    "threshold_db", "margin_db", "obw_khz", "obw_status")
+      DEMOD_FLAGS = ("startup", "phase_near_wrap", "nonfinite")
+      DEMOD_VALUES = ("p99_hz", "peak_hz", "offset_hz")
+
+
+      def _utc_text(value):
+          return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+      def _get(msg, key):
+          if isinstance(msg, dict):
+              return msg[key]
+          return pmt.to_python(pmt.dict_ref(msg, pmt.intern(key), pmt.PMT_NIL))
+
+
+      def _dict(msg):
+          return msg if isinstance(msg, dict) else pmt.to_python(msg)
+
+
+      def _freq_key(mhz):
+          return int(round(float(mhz) * 10))
+
+
+      def _finite(value):
+          value = None if value is None else float(value)
+          return value if value is not None and math.isfinite(value) else None
+
+
+      def _json(value):
+          return json.dumps(value, allow_nan=False, ensure_ascii=False)
+
+
+      def _licenses(stations_file):
+          if not stations_file:
+              return {}
+          table = json.loads(Path(stations_file).read_text(encoding="utf-8"))
+          return {_freq_key(row["freq_mhz"]): {field: row.get(field) for field in LICENSE_FIELDS}
+                  for row in table["stations"]}
+
+
+      def _p99(values):
+          ordered = sorted(values)
+          pos = (len(ordered) - 1) * 0.99
+          lo = int(pos)
+          hi = min(lo + 1, len(ordered) - 1)
+          weight = pos - lo
+          return ordered[lo] * (1 - weight) + ordered[hi] * weight
+
+
+      def _deviation(windows, margin):
+          values = dict(dev_p99_hz=None, dev_peak_hz=None, dev_offset_hz=None,
+                        dev_valid_windows=None, dev_total_windows=None)
+          if not windows:
+              return dict(values, dev_status="not_measured", dev_reason=None)
+          valid = [w for w in windows if not any(w[flag] for flag in DEMOD_FLAGS)
+                   and all(_finite(w[field]) is not None for field in DEMOD_VALUES)]
+          if margin is None or margin < MIN_MARGIN_DB:
+              return dict(values, dev_status="invalid", dev_reason="low_margin")
+          if not valid:
+              return dict(values, dev_status="invalid", dev_reason="no_valid_windows")
+          return dict(dev_status="ok", dev_reason=None,
+                      dev_p99_hz=_p99(float(w["p99_hz"]) for w in valid),
+                      dev_peak_hz=max(float(w["peak_hz"]) for w in valid),
+                      dev_offset_hz=median(float(w["offset_hz"]) for w in valid),
+                      dev_valid_windows=len(valid), dev_total_windows=len(windows))
+
+
+      class blk(gr.basic_block):
+          """Join and publish complete blocks. The owner replays upstream tails after wait(), then calls finish()."""
+
+          def __init__(self, source="synth", centre_hz=97700000, sample_rate=20000000, stations_file="",
+                       work="", run_id="", started_utc="", seconds=None, gains=None, source_detail=None,
+                       expect_demod=False):
+              super().__init__(name="fm_records", in_sig=None, out_sig=None)
+              self._source = str(source)
+              self._centre_hz = int(centre_hz)
+              self._sample_rate = int(sample_rate)
+              if self._sample_rate != FS:
+                  raise ValueError("fm_records needs 20 000 000 S/s")
+              if self._source not in ("hackrf", "synth", "database"):
+                  raise ValueError("fm_records source must be hackrf, synth or database")
+              self.started = (datetime.fromisoformat(started_utc.replace("Z", "+00:00")) if started_utc
+                              else datetime.now(timezone.utc)).astimezone(timezone.utc)
+              self._run_id = str(run_id or f"{self.started:%Y%m%d_%H%M%S}_{self._source}")
+              self.run_dir = Path(work) if work else Path("runs") / self._run_id
+              self._seconds = _finite(seconds)
+              self._gains = ({key: None if gains is None else gains.get(key) for key in GAIN_FIELDS}
+                            if self._source == "hackrf" else None)
+              self._source_detail = dict(source_detail or {})
+              self._expect_demod = bool(expect_demod)
+              self.licenses = _licenses(stations_file)
+
+              self._psd = {}
+              self._floors = {}
+              self._source_intervals = defaultdict(dict)
+              self._demod = defaultdict(dict)
+              self._demod_watermark = 0
+              self._next_block = 0
+              self._last_source = None
+              self._record_source = None
+              self._previous_overflows = 0
+              self._written = False
+              self._replaying = False
+              self._windows = 0
+              self._blocks = 0
+              self._partial_windows = 0
+              self._summary = None
+              self.last_record_block = None
+
+              for name, handler in (("psd_window", self.ingest_psd_window),
+                                    ("psd_block", self.ingest_psd_block),
+                                    ("source_status", self.ingest_source_status),
+                                    ("demod_window", self.ingest_demod_window)):
+                  port = pmt.intern(name)
+                  self.message_port_register_in(port)
+                  self.set_msg_handler(port, handler)
+              self._out_port = pmt.intern("record_block")
+              self.message_port_register_out(self._out_port)
+
+          def ingest_psd_window(self, msg):
+              # Read only the summary fields, not the 8192-bin display vector.
+              window = int(_get(msg, "window"))
+              self._floors[window] = _finite(_get(msg, "global_floor_dbfs"))
+
+          def ingest_psd_block(self, msg):
+              block = int(_get(msg, "block_index"))
+              if block >= self._next_block:
+                  self._psd[block] = _dict(msg)
+                  self._drain_ready()
+
+          def ingest_source_status(self, msg):
+              status = _dict(msg)
+              t = int(status["t_samples"])
+              if self._last_source is None or t >= self._last_source["t_samples"]:
+                  self._last_source = status
+              # A source interval ending at a boundary belongs to the preceding block.
+              block = max(0, t - 1) // BLOCK_SAMPLES
+              if block >= self._next_block:
+                  self._source_intervals[block][t] = status
+                  self._drain_ready()
+
+          def ingest_demod_window(self, msg):
+              if not self._expect_demod:
+                  return
+              window = _dict(msg)
+              if "watermark_samples" in window:
+                  t = int(window["watermark_samples"])
+              else:
+                  t = int(window["t_samples"])
+                  block = t // BLOCK_SAMPLES
+                  if block >= self._next_block:
+                      self._demod[block][int(window["window"])] = window
+              # The upstream branch advances this only after posting every earlier demodulation window.
+              self._demod_watermark = max(self._demod_watermark, t)
+              self._drain_ready()
+
+          def _drain_ready(self):
+              if self._replaying:
+                  return
+              while self._next_block in self._psd:
+                  k = self._next_block
+                  end = (k + 1) * BLOCK_SAMPLES
+                  if self._psd[k]["windows"] != BLOCK_WINDOWS or end not in self._source_intervals.get(k, {}):
+                      return
+                  if self._expect_demod and self._demod_watermark < end:
+                      return
+                  self._emit(k)
+
+          def replay_pending(self, psd_windows=(), psd_blocks=(), source_status=(), demod_windows=()):
+              """Ingest the upstream tails after wait(); do not flush until all branches have handed over."""
+              if self._summary is not None:
+                  return
+              self._replaying = True
+              for msgs, ingest in ((psd_windows, self.ingest_psd_window), (psd_blocks, self.ingest_psd_block),
+                                   (source_status, self.ingest_source_status), (demod_windows, self.ingest_demod_window)):
+                  for msg in msgs:
+                      ingest(msg)
+
+          def _quality(self, k):
+              intervals = self._source_intervals.pop(k, {})
+              if intervals:
+                  self._record_source = intervals[max(intervals)]
+              source = self._record_source or {}
+              # A final partial block may end before the meter's next full-boundary warning update.
+              clip = _finite(source.get("clip_pct")) or 0.0
+              peak = _finite(source.get("peak_dbfs"))
+              overflows = source.get("overflows", None if self._source == "hackrf" else 0)
+              flags = []
+              if clip > 0:
+                  flags.append("clipping")
+              if peak is not None and peak < -20:
+                  flags.append("weak_peak")
+              if (overflows is not None and overflows > self._previous_overflows and intervals):
+                  flags.append("overflow")
+              if overflows is not None:
+                  self._previous_overflows = int(overflows)
+              if any(status["loop_boundary"] for status in intervals.values()):
+                  flags.append("loop_boundary")
+              gains = {key: source.get(key, self._gains[key]) if self._gains else None for key in GAIN_FIELDS}
+              return dict(clip_pct=clip, overflows=overflows, dc_i=_finite(source.get("dc_i")) or 0.0,
+                          dc_q=_finite(source.get("dc_q")) or 0.0, quality_flags=flags, **gains)
+
+          def _emit(self, k):
+              block = self._psd.pop(k)
+              n = int(block["windows"])
+              start = k * BLOCK_SAMPLES / self._sample_rate
+              quality = self._quality(k)
+              by_frequency = defaultdict(list)
+              for window in self._demod.pop(k, {}).values():
+                  by_frequency[_freq_key(window["freq_mhz"])].append(window)
+
+              common = dict(MARKS, run_id=self._run_id, source=self._source, block_index=k,
+                            block_start_s=start, block_start_utc=_utc_text(self.started + timedelta(seconds=start)),
+                            windows=n, **quality)
+              records = []
+              for row in zip(*(block[key] for key in PSD_FIELDS)):
+                  freq, usable, detection, power, floor, threshold, margin, obw, obw_status = row
+                  freq_key = _freq_key(freq)
+                  license_data = self.licenses.get(freq_key)
+                  detection = _finite(detection)
+                  if (detection is None or detection <= 0) and license_data is None:
+                      continue
+                  margin = _finite(margin)
+                  dev = _deviation(by_frequency.get(freq_key), margin)
+                  records.append(dict(
+                      common, freq_mhz=freq_key / 10, edge=not bool(usable), licensed=license_data is not None,
+                      license=license_data, detection_fraction=detection, channel_power_dbfs=_finite(power),
+                      local_floor_dbfs=_finite(floor), threshold_db=_finite(threshold), margin_db=margin,
+                      obw_khz=_finite(obw), obw_status=str(obw_status), **dev,
+                  ))
+
+              self._append_records(records)
+              self._next_block = k + 1
+              self._windows += n
+              self._blocks += 1
+              self._partial_windows = n if n < BLOCK_WINDOWS else 0
+              self.last_record_block = pmt.to_pmt(dict(block_index=k, records=records))
+              self.message_port_pub(self._out_port, self.last_record_block)
+
+          def _append_records(self, records):
+              self.run_dir.mkdir(parents=True, exist_ok=True)
+              path = self.run_dir / "records.ndjson"
+              with path.open("a" if self._written else "w", encoding="utf-8") as stream:
+                  stream.writelines(_json(record) + "\n" for record in records)
+              self._written = True
+
+          def finish(self, samples_actual, final_status=None):
+              """Finalize partial records, then use the final meter snapshot for the summary if available."""
+              if self._summary is not None:
+                  return self._summary
+              for k in sorted(self._psd):
+                  self._emit(k)
+              if not self._written:
+                  self._append_records(())
+
+              source = _dict(final_status) if final_status is not None else (self._last_source or {})
+              if not self._source_detail and source.get("source_detail"):
+                  self._source_detail = json.loads(source["source_detail"])
+              clip = _finite(source.get("clip_pct")) or 0.0
+              peak = _finite(source.get("peak_dbfs"))
+              warnings = set(source.get("warnings", ())) - {"clipping", "weak_peak"}
+              if clip > 0:
+                  warnings.add("clipping")
+              if peak is not None and peak < -20:
+                  warnings.add("weak_peak")
+              floors = [v for v in self._floors.values() if v is not None]
+              gains = ({key: source.get(key, self._gains[key]) for key in GAIN_FIELDS}
+                       if self._gains is not None else None)
+              files = ["records.ndjson", "summary.json"]
+              if self._source == "synth" and (self.run_dir / "synth_truth.json").is_file():
+                  files.append("synth_truth.json")
+              summary = dict(
+                  MARKS, run_id=self._run_id, started_utc=_utc_text(self.started), ended_utc=_utc_text(datetime.now(timezone.utc)),
+                  source=self._source, source_detail=self._source_detail, centre_hz=self._centre_hz,
+                  sample_rate_hz=self._sample_rate, baseband_filter_hz=FS, gains=gains, fft_size=FFT_SIZE,
+                  window_s_actual=WINDOW_SAMPLES / self._sample_rate, block_windows=BLOCK_WINDOWS,
+                  block_s=BLOCK_SAMPLES / self._sample_rate,
+                  run=dict(seconds_requested=self._seconds, seconds_actual=int(samples_actual) / self._sample_rate,
+                           windows=self._windows, blocks=self._blocks, partial_block_windows=self._partial_windows),
+                  overflows=source.get("overflows", None if self._source == "hackrf" else 0), clip_pct=clip, peak_dbfs=peak,
+                  dc_i=_finite(source.get("dc_i")) or 0.0, dc_q=_finite(source.get("dc_q")) or 0.0,
+                  global_floor_dbfs_median=median(floors) if floors else None, warnings=sorted(warnings), files=files,
+              )
+              target = self.run_dir / "summary.json"
+              tmp = target.with_suffix(".json.tmp")
+              tmp.write_text(json.dumps(summary, indent=2, allow_nan=False, ensure_ascii=False) + "\n", encoding="utf-8")
+              tmp.replace(target)
+              self._summary = summary
+              return summary
+    source: source
+    centre_hz: centre_hz
+    sample_rate: sample_rate
+    stations_file: stations_file
+    work: work
+    run_id: run_id
+    started_utc: started_utc
+    seconds: seconds
+    gains: gains
+    source_detail: source_detail
+    expect_demod: expect_demod
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 580
+    - 365
+    rotation: 0
+    state: enabled
+- name: in_psd_window
+  id: pad_source
+  parameters:
+    alias: ''
+    comment: ''
+    label: psd_window
+    num_streams: '1'
+    optional: 'False'
+    type: message
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 80
+    - 350
+    rotation: 0
+    state: enabled
+- name: in_psd_block
+  id: pad_source
+  parameters:
+    alias: ''
+    comment: ''
+    label: psd_block
+    num_streams: '1'
+    optional: 'False'
+    type: message
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 80
+    - 425
+    rotation: 0
+    state: enabled
+- name: in_source_status
+  id: pad_source
+  parameters:
+    alias: ''
+    comment: ''
+    label: source_status
+    num_streams: '1'
+    optional: 'False'
+    type: message
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 80
+    - 500
+    rotation: 0
+    state: enabled
+- name: in_demod_window
+  id: pad_source
+  parameters:
+    alias: ''
+    comment: ''
+    label: demod_window
+    num_streams: '1'
+    optional: 'True'
+    type: message
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 80
+    - 575
+    rotation: 0
+    state: enabled
+- name: out_record_block
+  id: pad_sink
+  parameters:
+    alias: ''
+    comment: ''
+    label: record_block
+    num_streams: '1'
+    optional: 'True'
+    type: message
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 940
+    - 350
+    rotation: 0
+    state: enabled
+connections:
+- - in_psd_window
+  - out
+  - join
+  - psd_window
+- - in_psd_block
+  - out
+  - join
+  - psd_block
+- - in_source_status
+  - out
+  - join
+  - source_status
+- - in_demod_window
+  - out
+  - join
+  - demod_window
+- - join
+  - record_block
+  - out_record_block
+  - in
+metadata:
+  file_format: 1

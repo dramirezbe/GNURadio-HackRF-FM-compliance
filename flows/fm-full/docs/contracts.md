@@ -75,6 +75,9 @@ zone. **Truth for channel-power checks** = station level + effective floor in th
 0.5 dB.
 Clip / weak tests: `--synth-gain DB` (default 0) scales the whole synthetic signal before quantisation, so +20 dB
 clips and −30 dB gives a weak peak.
+The optional `--synth-strong-demod` fixture sets 95.7, 99.7 and 101.2 MHz to −26, −26 and −28 dBFS,
+respectively, without changing the default PSD fixture, deviation, raster or noise. The stronger tones target
+deviation checks, where discriminator noise has a larger effect on high percentiles than on the channel power.
 
 `synth_truth.json` (written in the run folder): `{"centre_hz", "sample_rate_hz", "floor_dbfs_per_200khz", "floor_effective_dbfs_per_200khz",
 "ripple_db", "ripple_period_hz", "dc": [i, q], "synth_gain_db", "stations": [{"freq_mhz", "level_dbfs",
@@ -199,7 +202,7 @@ For each position `i` in the block:
 
 | Stage | Contract |
 |---|---|
-| Channel | `freq_xlating_fir_filter_ccf`, decimation **50** → 400 000 S/s (from 20 MS/s), linear-phase FIR `firdes.low_pass_2(1, 20e6, 115e3, 30e3, 60, WIN_KAISER)` (as `fm-deviation`): cutoff **115 kHz**, transition **30 kHz**, 60 dB stopband |
+| Channel | `freq_xlating_fft_filter_ccc`, FFT implementation of the same linear-phase FIR, decimation **50** → 400 000 S/s (from 20 MS/s). Taps from `firdes.low_pass_2(1, 20e6, 115e3, 30e3, 60, WIN_KAISER)`: cutoff **115 kHz**, transition **30 kHz**, 60 dB stopband |
 | Discriminator | `quadrature_demod_cf`, gain `fs_mpx/(2π)` with `fs_mpx = 400 000` → output MPX in Hz |
 | Window | **20 ms = 8000 samples** |
 | Per window | `d = mpx − mean(mpx)`; `peak_hz = max\|d\|`; `p99_hz = 99th percentile of \|d\|`; `offset_hz = mean(mpx)` (includes the HackRF ppm error, about ±2 kHz) |
@@ -237,6 +240,7 @@ Gate, in this order:
 4. otherwise `ok`, `dev_reason: null`.
 
 In `fm_demod_test` (no PSD, no records) the same values are shown **ungated**.
+For an invalid measurement, all five aggregate fields are `null`, including the two window counts.
 
 ## 12. PMT messages
 
@@ -317,6 +321,10 @@ measurement table of the panel.
 | `phase_near_wrap` | bool | | section 10 |
 | `nonfinite` | bool | | section 10 |
 | `loop_boundary` | bool | | a `loop_boundary` tag fell in the window |
+
+In the full flow the same port can carry an internal progress-only PMT with `watermark_samples` (u64). It
+means that no later demod metric message belongs to a sample index below that mark. It lets full blocks close
+when demodulation is off without treating the progress ticks as measurements.
 
 ## 13. `records.ndjson`
 
@@ -546,5 +554,5 @@ No verdicts are shown; only measurements next to references.
 | Synthetic floor and ripple | not defined | −60 dBFS per 200 kHz, ±1 dB ripple; truth includes the floor | Clear of int8 quantisation noise; ±3 dB crests would pass the 3 dB threshold |
 | `weak_peak` timing | "warn when the peak is below −20 dBFS" | evaluated per block on the run-to-date peak, not latched | Start-up samples must not flag the whole run |
 | Late PSD loop flag | not defined | `psd_window.loop_boundary` may be one window late | GNU Radio rounds tag offsets through `stream_to_vector`/`integrate`; the flag gates nothing |
-| Finite-run hand-over | not defined | `fm_psd.recent_blocks` (last two `psd_block`, incl. the partial one) is read after `wait()` and deduplicated by `block_index` | Messages published near the end of a run, or from `stop()`, may not be delivered |
+| Finite-run hand-over | not defined | After `wait()`, the launcher replays recent PSD, source and demod messages, deduplicates by block/window/sample index, and writes the final partial block and summary | Messages published near the end of a run, or from `stop()`, may not be delivered |
 | Equal stations 200 kHz apart | not defined | known limitation: one detection at the middle position | Channels of ±100 kHz overlap; the ANE does not assign 200 kHz spacing in one area |

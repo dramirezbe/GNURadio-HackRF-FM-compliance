@@ -1,0 +1,783 @@
+options:
+  parameters:
+    author: ''
+    catch_exceptions: 'True'
+    category: '[fm-full]'
+    comment: ''
+    copyright: ''
+    description: 'FM broadcast screening with a shared receiver, PSD and demod branches, measurements and a Qt operator panel'
+    gen_cmake: 'On'
+    gen_linking: 'dynamic'
+    generate_options: 'qt_gui'
+    hier_block_src_path: '.:'
+    id: 'fm_full'
+    max_nouts: '0'
+    output_language: 'python'
+    placement: '(0,0)'
+    qt_qss_theme: ''
+    realtime_scheduling: ''
+    run: 'True'
+    sample_rate: '20000000'
+    thread_safe_setters: ''
+    title: 'FM Screening — Manizales'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 8
+    - 8
+    rotation: 0
+    state: enabled
+
+blocks:
+- name: cli
+  id: epy_module
+  parameters:
+    source_code: |
+      """Adapter from GRC's stage snippets to the shared launcher."""
+      from pathlib import Path
+      import sys
+
+      _config = None
+
+      def launcher():
+          tools = Path(__file__).resolve().parents[1] / "tools"
+          if str(tools) not in sys.path:
+              sys.path.insert(0, str(tools))
+          import run_full
+          return run_full
+
+      def configure():
+          global _config
+          _config = launcher().configure(sys.argv[1:])
+
+      def params():
+          # GRC evaluates parameters while compiling, without parsing sys.argv or touching runtime inputs.
+          if _config is None:
+              return dict(source="synth", meta="", capture=1, amp_db=14, lna_db=32, vga_db=20,
+                          synth_gain_db=0.0, synth_strong_demod=False, sample_limit=0,
+                          work="", centre_hz=97700000, stations="manizales_stations.json",
+                          run_id="", started_utc="", seconds=None, gains=None, source_detail={},
+                          demod=False, freq_mhz=99.7)
+          return _config
+
+      def centre_hz():
+          return params()["centre_hz"]
+
+      def close_at_end(tb):
+          if params()["seconds"] is None:
+              return
+          from threading import Event, Thread
+
+          from PyQt5 import QtCore
+
+          # The generated closeEvent and signal handlers also call wait(). Share the one scheduler wait
+          # across those paths and perform all widget operations on the Qt thread.
+          completed = Event()
+          wait_for_scheduler = tb.wait
+
+          def wait():
+              try:
+                  wait_for_scheduler()
+              finally:
+                  completed.set()
+
+          tb.wait = completed.wait
+          Thread(target=wait, daemon=True, name="fm-full scheduler wait").start()
+          timer = QtCore.QTimer(tb)
+
+          def poll():
+              if completed.is_set():
+                  timer.stop()
+                  tb.close()
+
+          timer.timeout.connect(poll)
+          timer.start(100)
+          tb.finite_run_timer = timer
+  states:
+    coordinate: [16, 160]
+    rotation: 0
+    state: enabled
+- name: configure_run
+  id: snippet
+  parameters:
+    section: init_before_blocks
+    priority: '0'
+    code: cli.configure()
+  states:
+    coordinate: [240, 64]
+    rotation: 0
+    state: enabled
+- name: configure_panel
+  id: snippet
+  parameters:
+    section: main_after_init
+    priority: '0'
+    code: |
+      cli.launcher().configure_demod(self.dm)
+      panel.install(self, cli.centre_hz(), cli.params()["stations"])
+  states:
+    coordinate: [240, 128]
+    rotation: 0
+    state: enabled
+- name: monitor_run
+  id: snippet
+  parameters:
+    section: main_after_start
+    priority: '0'
+    code: cli.close_at_end(self)
+  states:
+    coordinate: [240, 192]
+    rotation: 0
+    state: enabled
+- name: finish_run
+  id: snippet
+  parameters:
+    section: main_after_stop
+    priority: '0'
+    code: cli.launcher().finalize(self)
+  states:
+    coordinate: [240, 256]
+    rotation: 0
+    state: enabled
+- name: panel
+  id: epy_module
+  parameters:
+    alias: ''
+    comment: ''
+    source_code: |
+      """Qt-only presentation for the full screening graph."""
+      import json
+      import sys
+      from pathlib import Path
+
+      from PyQt5 import QtCore, QtGui, QtWidgets
+
+
+      class SpectrumZones(QtWidgets.QWidget):
+          """Paint the fixed edge and DC regions over the native Qwt plot canvas."""
+
+          def __init__(self, canvas):
+              super().__init__(canvas)
+              self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+              self.setAttribute(QtCore.Qt.WA_NoSystemBackground)
+              canvas.installEventFilter(self)
+              self.setGeometry(canvas.rect())
+              self.show()
+              self.raise_()
+
+          def eventFilter(self, watched, event):
+              if event.type() == QtCore.QEvent.Resize:
+                  self.setGeometry(watched.rect())
+              return False
+
+          def paintEvent(self, event):
+              canvas_rect = QtCore.QRectF(self.parentWidget().contentsRect())
+              if canvas_rect.isEmpty():
+                  return
+              # The shifted bins begin at centre - 10 MHz. The last bin is one
+              # FFT step short of centre + 10 MHz.
+              left_mhz, bin_span = -10.0, 20.0 * (8191 / 8192)
+
+              def x(offset_mhz):
+                  return canvas_rect.left() + (offset_mhz - left_mhz) / bin_span * canvas_rect.width()
+
+              painter = QtGui.QPainter(self)
+              painter.setClipRect(canvas_rect)
+              top, height = canvas_rect.top(), canvas_rect.height()
+              edge = QtGui.QColor(70, 83, 104, 50)
+              painter.fillRect(QtCore.QRectF(canvas_rect.left(), top, x(-8.0) - canvas_rect.left(), height), edge)
+              painter.fillRect(QtCore.QRectF(x(8.0), top, canvas_rect.right() - x(8.0), height), edge)
+              painter.fillRect(QtCore.QRectF(x(-0.03), top, x(0.03) - x(-0.03), height),
+                               QtGui.QColor(137, 93, 24, 70))
+              painter.setPen(QtGui.QPen(QtGui.QColor("#895d18"), 1, QtCore.Qt.DashLine))
+              dc = x(0.0)
+              painter.drawLine(QtCore.QPointF(dc, top), QtCore.QPointF(dc, canvas_rect.bottom()))
+              painter.drawText(QtCore.QPointF(dc + 5, top + 15), "DC")
+              painter.end()
+
+
+      class OperatorControls(QtWidgets.QWidget):
+          """Keep the displayed active frequency tied to the actual demod state."""
+
+          def __init__(self, demod, centre_hz, stations_file):
+              super().__init__()
+              from fm_demod_lib import freq_problem
+
+              self.demod = demod
+              self.centre_hz = centre_hz
+              self.freq_problem = freq_problem
+              self.current = float(demod.core.current_freq_mhz)
+              self.manual_value = self.current
+              layout = QtWidgets.QVBoxLayout(self)
+              layout.setContentsMargins(0, 0, 0, 0)
+              controls = QtWidgets.QHBoxLayout()
+              layout.addLayout(controls)
+
+              self.station = QtWidgets.QComboBox()
+              doc = json.loads(Path(stations_file).read_text(encoding="utf-8"))
+              stations = sorted({(round(float(row["freq_mhz"]), 1), row["call_sign"])
+                                 for row in doc["stations"]})
+              for freq, call in stations:
+                  self.station.addItem(f"{freq:.1f} {call}", freq)
+                  index = self.station.count() - 1
+                  problem = freq_problem(freq, centre_hz)
+                  if problem:
+                      item = self.station.model().item(index)
+                      item.setEnabled(False)
+                      item.setToolTip(problem)
+              self.station.addItem("Manual", None)
+              index = self.station.findData(self.current)
+              self.station.setCurrentIndex(index if index >= 0 else self.station.count() - 1)
+              controls.addWidget(QtWidgets.QLabel("Station"))
+              controls.addWidget(self.station)
+
+              self.manual = QtWidgets.QLineEdit(f"{self.manual_value:.1f}")
+              self.manual.setMaximumWidth(90)
+              self.manual.setToolTip("Enter a usable RF frequency in MHz, in 100 kHz steps.")
+              self.manual.setEnabled(self.station.currentData() is None)
+              controls.addWidget(QtWidgets.QLabel("Manual MHz"))
+              controls.addWidget(self.manual)
+
+              enabled = QtWidgets.QCheckBox("Demod on")
+              enabled.setChecked(bool(demod.core.enabled))
+              enabled.toggled.connect(demod.set_enabled)
+              controls.addWidget(enabled)
+
+              volume = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+              volume.setRange(0, 100)
+              volume.setValue(round(100 * demod.core.volume))
+              volume.valueChanged.connect(lambda step: demod.set_volume(step / 100))
+              controls.addWidget(QtWidgets.QLabel("Volume"))
+              controls.addWidget(volume, 1)
+
+              self.status = QtWidgets.QLabel(f"Tuned to {self.current:.1f} MHz")
+              layout.addWidget(self.status)
+              self.station.currentIndexChanged.connect(self.select_station)
+              self.manual.editingFinished.connect(self.select_manual)
+
+          def tune(self, requested):
+              problem = self.freq_problem(requested, self.centre_hz)
+              if problem:
+                  print(f"warning: fm_demod: {requested} MHz refused ({problem}); "
+                        f"keeping {self.current:.1f} MHz", file=sys.stderr, flush=True)
+                  self.status.setText(f"Frequency refused ({problem}). Still tuned to {self.current:.1f} MHz.")
+                  return False
+              freq = round(float(requested), 1)
+              if freq != self.current:
+                  self.demod.set_freq_mhz(freq)
+                  self.current = freq
+              self.status.setText(f"Tuned to {self.current:.1f} MHz")
+              return True
+
+          def select_station(self, _index):
+              freq = self.station.currentData()
+              self.manual.setEnabled(freq is None)
+              if freq is None:
+                  self.select_manual()
+              else:
+                  self.tune(freq)
+
+          def select_manual(self):
+              if self.station.currentData() is not None:
+                  return
+              requested = self.manual.text().strip()
+              if self.tune(requested):
+                  self.manual_value = self.current
+              self.manual.setText(f"{self.manual_value:.1f}")
+
+
+      class MeasurementTable(QtWidgets.QWidget):
+          """Show records as written, without deriving detection or validity."""
+
+          def __init__(self, record_view):
+              super().__init__()
+              self.record_view = record_view
+              self.block_index = -1
+              layout = QtWidgets.QVBoxLayout(self)
+              layout.setContentsMargins(0, 0, 0, 0)
+              self.status = QtWidgets.QLabel("Measurements · waiting for the first block")
+              layout.addWidget(self.status)
+              columns = ("MHz", "Licence", "Detected %", "Power dBFS", "Margin dB", "OBW kHz",
+                         "OBW status", "Deviation p99 Hz", "Offset Hz", "Deviation status")
+              self.table = QtWidgets.QTableWidget(0, len(columns))
+              self.table.setHorizontalHeaderLabels(columns)
+              self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+              self.table.setAlternatingRowColors(True)
+              self.table.setMinimumHeight(235)
+              self.table.verticalHeader().hide()
+              self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+              layout.addWidget(self.table)
+
+              self.timer = QtCore.QTimer(self)
+              self.timer.timeout.connect(self.refresh)
+              self.timer.start(100)
+
+          @staticmethod
+          def number(value, decimals=1, scale=1):
+              return "—" if value is None else f"{value * scale:.{decimals}f}"
+
+          def refresh(self):
+              payload = self.record_view.latest()
+              if payload is None or payload["block_index"] <= self.block_index:
+                  return
+              self.block_index = payload["block_index"]
+              rows = payload["records"]
+              self.status.setText(f"Measurements · block {self.block_index} · {len(rows)} positions")
+              self.table.setUpdatesEnabled(False)
+              try:
+                  self.table.setRowCount(len(rows))
+                  for row, record in enumerate(rows):
+                      license_info = record["license"] or {}
+                      license_label = license_info.get("call_sign") or "unlisted"
+                      if license_info.get("status"):
+                          license_label += f" ({license_info['status']})"
+                      dev_status = record["dev_status"]
+                      if record.get("dev_reason"):
+                          dev_status += f" ({record['dev_reason']})"
+                      cells = (
+                          self.number(record["freq_mhz"]), license_label,
+                          self.number(record["detection_fraction"], 0, 100),
+                          self.number(record["channel_power_dbfs"]), self.number(record["margin_db"]),
+                          self.number(record["obw_khz"]), record["obw_status"],
+                          self.number(record["dev_p99_hz"], 0), self.number(record["dev_offset_hz"], 0),
+                          dev_status,
+                      )
+                      for col, value in enumerate(cells):
+                          self.table.setItem(row, col, QtWidgets.QTableWidgetItem(value))
+              finally:
+                  self.table.setUpdatesEnabled(True)
+
+
+      def install(tb, centre_hz, stations_file):
+          """Called by the generated Qt main, after binding the runtime demod setters."""
+          controls = OperatorControls(tb.dm, centre_hz, stations_file)
+          table = MeasurementTable(tb.record_view)
+          notice = QtWidgets.QLabel(
+              "FOR SCREENING ONLY · uncalibrated dBFS · shaded spectrum edges are outside the usable zone"
+          )
+          grid = tb.top_grid_layout
+          grid.addWidget(notice, 0, 0, 1, 2)
+          grid.addWidget(controls, 1, 0, 1, 2)
+          grid.addWidget(table, 4, 0, 1, 2)
+
+          # Freeze the spectrum RF scale so the edge shading always matches the data.
+          tb.spectrum_view.enable_menu(False)
+          canvas = next((widget for widget in tb._spectrum_view_win.findChildren(QtWidgets.QWidget)
+                         if widget.inherits("QwtPlotCanvas")), None)
+          if canvas is not None:
+              canvas.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+              tb.spectrum_zones = SpectrumZones(canvas)
+          else:
+              print("warning: fm_full: spectrum canvas unavailable for edge/DC shading", file=sys.stderr, flush=True)
+
+          # Discrete position markers, with -200 dBFS (absent) clipped below the plot.
+          for line, symbol in ((3, 0), (4, 1)):  # QwtSymbol::Ellipse, QwtSymbol::Rect
+              tb.detection_view.set_line_style(line, int(QtCore.Qt.NoPen))
+              tb.detection_view.set_line_marker(line, symbol)
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 16
+    - 64
+    rotation: 0
+    state: enabled
+- name: src
+  id: fm_source
+  parameters:
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    source: 'cli.params()[''source'']'
+    meta: 'cli.params()[''meta'']'
+    db_capture: 'cli.params()[''capture'']'
+    amp_db: 'cli.params()[''amp_db'']'
+    lna_db: 'cli.params()[''lna_db'']'
+    vga_db: 'cli.params()[''vga_db'']'
+    synth_gain_db: 'cli.params()[''synth_gain_db'']'
+    synth_strong_demod: 'cli.params()[''synth_strong_demod'']'
+    sample_limit: 'cli.params()[''sample_limit'']'
+    work: 'cli.params()[''work'']'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 16
+    - 376
+    rotation: 0
+    state: enabled
+- name: psd
+  id: fm_psd
+  parameters:
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    centre_hz: 'cli.centre_hz()'
+    sample_rate: '20000000'
+    stations_file: 'cli.params()[''stations'']'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 496
+    - 264
+    rotation: 0
+    state: enabled
+- name: dm
+  id: fm_demod
+  parameters:
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    enabled: 'cli.params()[''demod'']'
+    freq_mhz: 'cli.params()[''freq_mhz'']'
+    volume: '0.5'
+    centre_hz: 'cli.centre_hz()'
+    sample_rate: '20000000'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 496
+    - 584
+    rotation: 0
+    state: enabled
+- name: records
+  id: fm_records
+  parameters:
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    source: 'cli.params()[''source'']'
+    centre_hz: 'cli.centre_hz()'
+    sample_rate: '20000000'
+    stations_file: 'cli.params()[''stations'']'
+    work: 'cli.params()[''work'']'
+    run_id: 'cli.params()[''run_id'']'
+    started_utc: 'cli.params()[''started_utc'']'
+    seconds: 'cli.params()[''seconds'']'
+    gains: 'cli.params()[''gains'']'
+    source_detail: 'cli.params()[''source_detail'']'
+    expect_demod: 'True'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 752
+    - 64
+    rotation: 0
+    state: enabled
+- name: record_view
+  id: epy_block
+  parameters:
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    _source_code: |
+      """Pass completed records to Qt without calling a widget on the scheduler thread."""
+      from threading import Lock
+
+      import pmt
+      from gnuradio import gr
+
+
+      class blk(gr.basic_block):
+          def __init__(self):
+              super().__init__("records to Qt", in_sig=None, out_sig=None)
+              self._lock = Lock()
+              self._latest = None
+              port = pmt.intern("record_block")
+              self.message_port_register_in(port)
+              self.set_msg_handler(port, self.handle)
+
+          def handle(self, msg):
+              payload = pmt.to_python(msg)
+              with self._lock:
+                  self._latest = payload
+
+          def latest(self):
+              with self._lock:
+                  return self._latest
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1016
+    - 72
+    rotation: 0
+    state: enabled
+- name: spectrum_view
+  id: qtgui_vector_sink_f
+  parameters:
+    vlen: '8192'
+    x_start: '(cli.centre_hz() - 10000000) / 1e6'
+    x_step: '20.0 / 8192'
+    x_axis_label: 'RF frequency'
+    x_units: 'MHz'
+    y_axis_label: 'Power'
+    y_units: 'dBFS'
+    ref_level: '0'
+    grid: 'True'
+    autoscale: 'False'
+    average: '1.0'
+    ymin: '-120'
+    ymax: '0'
+    update_time: '0.09'
+    showports: 'False'
+    legend: 'True'
+    name: 'Spectrum (per bin)'
+    nconnections: '4'
+    label1: 'PSD'
+    label2: 'Local floor'
+    label3: 'Floor + threshold'
+    label4: 'Detected channels'
+    color1: '"blue"'
+    color2: '"dark green"'
+    color3: '"red"'
+    color4: '"dark blue"'
+    width4: '2'
+    gui_hint: '2,0,1,1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 752
+    - 264
+    rotation: 0
+    state: enabled
+- name: detection_view
+  id: qtgui_vector_sink_f
+  parameters:
+    vlen: '197'
+    x_start: '(cli.centre_hz() - 9800000) / 1e6'
+    x_step: '0.1'
+    x_axis_label: 'RF position'
+    x_units: 'MHz'
+    y_axis_label: 'Power'
+    y_units: 'dBFS'
+    ref_level: '0'
+    grid: 'True'
+    autoscale: 'False'
+    average: '1.0'
+    ymin: '-120'
+    ymax: '0'
+    update_time: '0.09'
+    showports: 'False'
+    legend: 'True'
+    name: 'Detection (per channel)'
+    nconnections: '5'
+    label1: 'Channel power'
+    label2: 'Local floor'
+    label3: 'Floor + threshold'
+    label4: 'Detected'
+    label5: 'Licensed, not detected'
+    color1: '"blue"'
+    color2: '"dark green"'
+    color3: '"red"'
+    color4: '"black"'
+    color5: '"magenta"'
+    gui_hint: '2,1,1,1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 752
+    - 416
+    rotation: 0
+    state: enabled
+- name: ref
+  id: epy_block
+  parameters:
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    _source_code: |
+      """One constant 75 kHz reference sample for each demod trace sample."""
+      import numpy as np
+      from gnuradio import gr
+
+
+      class blk(gr.sync_block):
+          def __init__(self):
+              super().__init__("75 kHz deviation reference", in_sig=[np.float32], out_sig=[np.float32])
+
+          def work(self, input_items, output_items):
+              output_items[0].fill(75_000)
+              return len(output_items[0])
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 744
+    - 760
+    rotation: 0
+    state: enabled
+- name: trace
+  id: qtgui_time_sink_x
+  parameters:
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: 'float'
+    name: '"Deviation per 20 ms window (ungated)"'
+    srate: '50'
+    size: '100'
+    ylabel: 'Deviation'
+    yunit: '"Hz"'
+    ymin: '0'
+    ymax: '150000'
+    nconnections: '3'
+    update_time: '0.09'
+    grid: 'True'
+    entags: 'False'
+    autoscale: 'False'
+    ctrlpanel: 'False'
+    legend: 'True'
+    label1: 'p99 Hz'
+    label2: 'Peak Hz'
+    label3: '75 kHz reference'
+    gui_hint: '3,0,1,2'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1016
+    - 648
+    rotation: 0
+    state: enabled
+- name: audio_out
+  id: audio_sink
+  parameters:
+    alias: ''
+    affinity: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    device_name: ''
+    ok_to_block: 'False'
+    num_inputs: '1'
+    samp_rate: '48000'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 752
+    - 584
+    rotation: 0
+    state: enabled
+
+connections:
+- - 'src'
+  - '0'
+  - 'psd'
+  - '0'
+- - 'src'
+  - '0'
+  - 'dm'
+  - '0'
+- - 'src'
+  - 'source_status'
+  - 'records'
+  - 'source_status'
+- - 'psd'
+  - 'psd_window'
+  - 'records'
+  - 'psd_window'
+- - 'psd'
+  - 'psd_block'
+  - 'records'
+  - 'psd_block'
+- - 'dm'
+  - 'demod_window'
+  - 'records'
+  - 'demod_window'
+- - 'records'
+  - 'record_block'
+  - 'record_view'
+  - 'record_block'
+- - 'psd'
+  - '0'
+  - 'spectrum_view'
+  - '0'
+- - 'psd'
+  - '1'
+  - 'spectrum_view'
+  - '1'
+- - 'psd'
+  - '2'
+  - 'spectrum_view'
+  - '2'
+- - 'psd'
+  - '3'
+  - 'spectrum_view'
+  - '3'
+- - 'psd'
+  - '4'
+  - 'detection_view'
+  - '0'
+- - 'psd'
+  - '5'
+  - 'detection_view'
+  - '1'
+- - 'psd'
+  - '6'
+  - 'detection_view'
+  - '2'
+- - 'psd'
+  - '7'
+  - 'detection_view'
+  - '3'
+- - 'psd'
+  - '8'
+  - 'detection_view'
+  - '4'
+- - 'dm'
+  - '0'
+  - 'audio_out'
+  - '0'
+- - 'dm'
+  - '1'
+  - 'trace'
+  - '0'
+- - 'dm'
+  - '2'
+  - 'trace'
+  - '1'
+- - 'dm'
+  - '1'
+  - 'ref'
+  - '0'
+- - 'ref'
+  - '0'
+  - 'trace'
+  - '2'
+
+metadata:
+  file_format: 1
