@@ -39,7 +39,7 @@ blocks:
     hide: none
     label: Centre Hz
     value: 97700000
-    type: int
+    type: intx
   states:
     bus_sink: false
     bus_source: false
@@ -57,7 +57,7 @@ blocks:
     hide: none
     label: Sample rate
     value: 20000000
-    type: int
+    type: intx
   states:
     bus_sink: false
     bus_source: false
@@ -229,6 +229,7 @@ blocks:
 
       import numpy as np
       import pmt
+      from collections import deque
       from gnuradio import gr
 
       FS = 20_000_000
@@ -257,28 +258,36 @@ blocks:
 
 
       def geometry(centre_hz):
-          """Raster geometry for one centre: bin frequencies, the channel weights (already scaled by total/used bins
-          and DC-masked), the membership of each channel, the owner of each bin for the display, and the OBW bins."""
+          """Raster geometry: sparse channel sums, display membership, and OBW bins."""
           k = np.arange(N)
           rel = (k - N // 2) * (FS / N)                  # bin offsets from the centre, exact in float64
           dc = np.abs(rel) <= DC_HALF_HZ
           m = np.arange(-HALF, HALF + 1)
           usable = np.abs(m) <= USABLE_MAX_M
           member = np.zeros((NPOS, N), dtype=bool)
-          weights = np.zeros((NPOS, N))
           total = np.zeros(NPOS, dtype=np.int64)
+          channel_bins = []
           obw_bins = []
           for i, mi in enumerate(m):
               centre_offset = mi * RASTER_HZ
               member[i] = np.abs(rel - centre_offset) <= CHANNEL_HALF_HZ
               used = member[i] & ~dc
               total[i] = int(member[i].sum())
-              weights[i, used] = total[i] / int(used.sum())
+              channel_bins.append(np.flatnonzero(used))
               obw_bins.append(np.nonzero((np.abs(rel - centre_offset) <= OBW_HALF_HZ) & ~dc)[0])
           slot = np.floor((rel + RASTER_HZ / 2) / RASTER_HZ).astype(np.int64) + HALF   # position owning each bin
           owner = np.where((slot >= 0) & (slot < NPOS), slot, -1)
-          return dict(centre_hz=int(centre_hz), rel=rel, dc=dc, m=m, usable=usable, member=member, weights=weights,
+          counts = np.array([len(bins) for bins in channel_bins])
+          return dict(centre_hz=int(centre_hz), rel=rel, dc=dc, m=m, usable=usable, member=member,
+                      channel_bins=np.concatenate(channel_bins), channel_starts=np.r_[0, np.cumsum(counts[:-1])],
+                      channel_scale=total / counts,
                       total=total, owner=owner, obw_bins=obw_bins)
+
+
+      def channel_power(psd, geo):
+          # Each channel uses only about 82 of the 8192 bins. Avoid a dense BLAS call competing with the
+          # HackRF stream for CPU, and apply the original DC-mask rescaling to the sum.
+          return np.add.reduceat(psd[geo["channel_bins"]], geo["channel_starts"]) * geo["channel_scale"]
 
 
       def licensed_positions(centre_hz, stations_file):
@@ -300,31 +309,30 @@ blocks:
           n = len(c_db)
           floor = np.full(n, np.nan)
           thr = np.full(n, np.nan)
-          margin = np.full(n, np.nan)
-          for i in range(n):
-              refs = [i + d for d in REF_OFFSETS if 0 <= i + d < n and usable[i + d]]
-              if len(refs) < MIN_REF:
-                  continue
-              vals = np.sort(c_db[refs])
-              kept = vals[:(len(vals) + 1) // 2]          # the lowest ceil(n/2)
-              med = float(np.median(kept))
-              spread = MAD_SCALE * float(np.median(np.abs(kept - med)))
-              floor[i] = med
-              thr[i] = max(THR_FACTOR * spread, THR_MIN_DB)
-              margin[i] = c_db[i] - med
-          return floor, thr, margin
+          refs = np.arange(n)[:, None] + np.asarray(REF_OFFSETS)
+          safe = np.clip(refs, 0, n - 1)
+          valid = (refs >= 0) & (refs < n) & usable[safe]
+          count = valid.sum(axis=1)
+          available = count >= MIN_REF
+          kept = (count[available] + 1) // 2
+          vals = np.sort(np.where(valid[available], c_db[safe[available]], np.inf), axis=1)
+          row = np.arange(len(kept))
+          lo, hi = (kept - 1) // 2, kept // 2
+          med = (vals[row, lo] + vals[row, hi]) / 2
+          deviations = np.where(np.arange(len(REF_OFFSETS)) < kept[:, None],
+                                np.abs(vals - med[:, None]), np.inf)
+          deviations.sort(axis=1)
+          mad = (deviations[row, lo] + deviations[row, hi]) / 2
+          floor[available] = med
+          thr[available] = np.maximum(THR_FACTOR * MAD_SCALE * mad, THR_MIN_DB)
+          return floor, thr, c_db - floor
 
 
       def detect(c_lin, usable, margin, thr):
           """Detected positions of one window (contract section 7), with the tie rule: lower frequency wins."""
           det = np.zeros(len(c_lin), dtype=bool)
-          for i in np.nonzero(usable)[0]:
-              if i < 1 or i > len(c_lin) - 2:
-                  continue
-              if not (margin[i] >= thr[i]):              # NaN (no floor) is not detected
-                  continue
-              if c_lin[i] > c_lin[i - 1] and c_lin[i] >= c_lin[i + 1]:
-                  det[i] = True
+          det[1:-1] = (usable[1:-1] & (margin[1:-1] >= thr[1:-1])
+                       & (c_lin[1:-1] > c_lin[:-2]) & (c_lin[1:-1] >= c_lin[2:]))
           return det
 
 
@@ -368,6 +376,7 @@ blocks:
               self.last_block = None        # hand-over after wait(): see recent_blocks
               self.recent_blocks = []       # last two emitted psd_block messages (messages near the end of a
                                             # finite run may not be delivered); callers dedupe by block_index
+              self.recent_windows = deque(maxlen=2 * BLOCK_WINDOWS)
               self._reset_block()
 
           def _reset_block(self):
@@ -399,7 +408,7 @@ blocks:
           def _window(self, psd, t_end, loop):
               geo = self.geo
               usable = geo["usable"]
-              c = geo["weights"] @ psd
+              c = channel_power(psd, geo)
               c_db = 10 * np.log10(np.maximum(c, 1e-30))
               gfloor = float(np.percentile(c_db[usable], FLOOR_PERCENTILE))
               floor, thr, margin = cfar(c_db, usable)
@@ -445,9 +454,13 @@ blocks:
 
           def _publish_window(self, t_end, loop, c_db, floor, thr, margin, det, gfloor, psd_db):
               geo = self.geo
-              msg = _msg([
+              compact = [
                   ("window", pmt.from_long(self.window)),
                   ("t_samples", pmt.from_uint64(int(t_end))),
+                  ("global_floor_dbfs", pmt.from_double(gfloor)),
+              ]
+              self.recent_windows.append(_msg(compact))
+              msg = _msg(compact + [
                   ("loop_boundary", pmt.from_bool(bool(loop))),
                   ("freq_mhz", _f32((self.centre_hz + geo["m"] * RASTER_HZ) / 1e6)),
                   ("usable", pmt.to_pmt([bool(v) for v in geo["usable"]])),
@@ -456,7 +469,6 @@ blocks:
                   ("threshold_db", _f32(thr)),
                   ("margin_db", _f32(margin)),
                   ("detected", pmt.to_pmt([bool(v) for v in det])),
-                  ("global_floor_dbfs", pmt.from_double(gfloor)),
                   ("psd_dbfs", _f32(psd_db)),
               ])
               self.message_port_pub(pmt.intern("psd_window"), msg)

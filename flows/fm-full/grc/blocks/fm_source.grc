@@ -75,7 +75,7 @@ blocks:
     hide: none
     label: DB capture
     value: 1
-    type: int
+    type: intx
   states:
     bus_sink: false
     bus_source: false
@@ -93,7 +93,7 @@ blocks:
     hide: none
     label: AMP dB
     value: 14
-    type: int
+    type: ''
   states:
     bus_sink: false
     bus_source: false
@@ -111,7 +111,7 @@ blocks:
     hide: none
     label: LNA dB
     value: 32
-    type: int
+    type: ''
   states:
     bus_sink: false
     bus_source: false
@@ -129,7 +129,7 @@ blocks:
     hide: none
     label: VGA dB
     value: 20
-    type: int
+    type: ''
   states:
     bus_sink: false
     bus_source: false
@@ -147,7 +147,7 @@ blocks:
     hide: none
     label: Synth gain dB
     value: 0
-    type: float
+    type: eng_float
   states:
     bus_sink: false
     bus_source: false
@@ -175,6 +175,26 @@ blocks:
     - 710
     rotation: 0
     state: enabled
+- name: sample_limit
+  id: parameter
+  parameters:
+    label: Sample limit (0 = unlimited)
+    value: '0'
+    type: intx
+  states:
+    coordinate: [10, 810]
+    rotation: 0
+    state: enabled
+- name: synth_strong_demod
+  id: parameter
+  parameters:
+    label: Strong synthetic demod stations
+    value: 'False'
+    type: ''
+  states:
+    coordinate: [10, 910]
+    rotation: 0
+    state: enabled
 - name: core
   id: epy_block
   parameters:
@@ -197,14 +217,14 @@ blocks:
       lib = None
 
 
-      def resolve(source, meta, capture, amp_db, lna_db, vga_db, synth_gain_db, work):
+      def resolve(source, meta, capture, amp_db, lna_db, vga_db, synth_gain_db, work, synth_strong_demod):
           """Validate the parameters and return the source description (refuses bad input before any block exists)."""
           if source not in ("hackrf", "synth", "database"):
               lib.refuse("source must be hackrf, synth or database")
           cfg = dict(source=source, amp_db=None, lna_db=None, vga_db=None, synth_gain_db=0.0, work=work,
                      centre_hz=lib.LIVE_CENTRE_HZ, meta=None, capture=None)
-          if source != "synth" and float(synth_gain_db) != 0:
-              lib.refuse("--synth-gain only applies to --synth")
+          if source != "synth" and (float(synth_gain_db) != 0 or synth_strong_demod):
+              lib.refuse("synthetic options only apply to --synth")
           if source == "hackrf":
               if amp_db not in (0, 14):
                   lib.refuse("amp_db must be 0 or 14")
@@ -232,6 +252,7 @@ blocks:
               if not work:
                   lib.refuse("--work is required for --synth (synth_truth.json is written there)")
               cfg["synth_gain_db"] = float(synth_gain_db)
+              cfg["stations"] = lib.synth_stations(synth_strong_demod)
               cfg["source_detail"] = json.dumps({"synth_truth": str(Path(work).resolve() / "synth_truth.json")})
           return cfg
 
@@ -245,7 +266,7 @@ blocks:
               "dc": [lib.SYNTH_DC[0], lib.SYNTH_DC[1]],   # nominal, like levels and floor; apply synth_gain_db
               "synth_gain_db": cfg["synth_gain_db"],
               "stations": [dict(freq_mhz=f, level_dbfs=lvl, deviation_hz=dev * 1000, audio_hz=lib.SYNTH_AUDIO_HZ)
-                           for f, lvl, dev in lib.SYNTH_STATIONS],
+                           for f, lvl, dev in cfg["stations"]],
           }
           path = Path(cfg["work"]) / "synth_truth.json"
           path.parent.mkdir(parents=True, exist_ok=True)
@@ -281,7 +302,7 @@ blocks:
           gain = 10 ** (cfg["synth_gain_db"] / 20)
           fs = float(lib.FS)
           parts = []
-          for freq_mhz, level, dev_khz in lib.SYNTH_STATIONS:
+          for freq_mhz, level, dev_khz in cfg["stations"]:
               f_rel = freq_mhz * 1e6 - lib.LIVE_CENTRE_HZ
               audio = analog.sig_source_f(fs, analog.GR_SIN_WAVE, lib.SYNTH_AUDIO_HZ, 1.0, 0.0)
               fm = analog.frequency_modulator_fc(2 * math.pi * dev_khz * 1000 / fs)
@@ -315,11 +336,12 @@ blocks:
       class Source(gr.hier_block2):
           """One complex output (DC removed, tagged) and the source_status message port."""
 
-          def __init__(self, source, meta, capture, amp_db, lna_db, vga_db, synth_gain_db, work):
+          def __init__(self, source, meta, capture, amp_db, lna_db, vga_db, synth_gain_db, work,
+                       sample_limit, synth_strong_demod):
               gr.hier_block2.__init__(self, "fm_source", gr.io_signature(0, 0, 0),
                                       gr.io_signature(1, 1, gr.sizeof_gr_complex))
               self.message_port_register_hier_out("source_status")
-              cfg = resolve(source, meta, capture, amp_db, lna_db, vga_db, synth_gain_db, work)
+              cfg = resolve(source, meta, capture, amp_db, lna_db, vga_db, synth_gain_db, work, synth_strong_demod)
               self.cfg = cfg
               if source == "hackrf":
                   raw = make_hackrf(self, cfg)
@@ -327,68 +349,45 @@ blocks:
                   raw = make_database(self, cfg)
               else:
                   raw = make_synth(self, cfg)
+              raw.set_min_output_buffer(lib.IO_BUFFER)
+              self.limiter = None
+              if sample_limit:
+                  # Close both the analysis output and the parallel quality branch at the same boundary.
+                  self.limiter = blocks.head(gr.sizeof_gr_complex, int(sample_limit))
+                  self.limiter.set_min_output_buffer(lib.IO_BUFFER)
+                  self.connect(raw, self.limiter)
+                  raw = self.limiter
               print(f"source: {source} centre {cfg['centre_hz']} Hz, {lib.FS} S/s, {cfg['source_detail']}",
                     flush=True)
 
-              # Raw statistics (before DC removal): clip count per frame, DC sums per frame.
-              c2f = blocks.complex_to_float(1)
-              self.connect(raw, c2f)
-              i_sum = blocks.integrate_ff(lib.FRAME, 1)
-              q_sum = blocks.integrate_ff(lib.FRAME, 1)
-              self.connect((c2f, 0), i_sum)
-              self.connect((c2f, 1), q_sum)
-              clip_i = self._clip_flag(c2f, 0)
-              clip_q = self._clip_flag(c2f, 1)
-              either = blocks.add_vff(1)
-              self.connect(clip_i, (either, 0))
-              self.connect(clip_q, (either, 1))
-              either_thr = blocks.threshold_ff(0.5, 0.5, 0)
-              self.connect(either, either_thr)
-              clip_sum = blocks.integrate_ff(lib.FRAME, 1)
-              self.connect(either_thr, clip_sum)
-
-              # DC removal, then peak of the DC-removed samples (max |x| per frame).
+              # Keep the raw and corrected streams aligned in one batched pass. This avoids
+              # shipping wideband I/Q through separate scheduler chains for every quality statistic.
               dc = blocks.correctiq()
+              dc.set_min_output_buffer(lib.IO_BUFFER)
+              self.stamp = lib.Stamp(cfg, sample_limit=int(sample_limit))
               self.connect(raw, dc)
-              mag = blocks.complex_to_mag(1)
-              vec = blocks.stream_to_vector(gr.sizeof_float, lib.FRAME)
-              peak = blocks.max_ff(lib.FRAME, 1)
-              self.connect(dc, mag, vec, peak)
-
-              self.stamp = lib.Stamp(lib.WINDOW)   # Python blocks are attributes: they live as long as the hier
-              self.connect(dc, self.stamp, self)
-
-              self.meter = lib.QualityMeter(cfg)
-              self.connect(i_sum, (self.meter, 0))
-              self.connect(q_sum, (self.meter, 1))
-              self.connect(clip_sum, (self.meter, 2))
-              self.connect(peak, (self.meter, 3))
-              self.msg_connect(self.meter, "status", self, "source_status")
-              # Python-side blocks (Stamp, QualityMeter) must outlive this method: the scheduler threads call into them.
-              self._keep = [raw, c2f, i_sum, q_sum, clip_i, clip_q, either, either_thr, clip_sum, dc, mag, vec, peak]
-
-          def _clip_flag(self, c2f, port):
-              absolute = blocks.abs_ff(1)
-              shifted = blocks.add_const_ff(-lib.CLIP_LEVEL)
-              flag = blocks.threshold_ff(-1e-30, -1e-30, 0)
-              self.connect((c2f, port), absolute, shifted, flag)
-              return flag
+              self.connect(raw, (self.stamp, 0))
+              self.connect(dc, (self.stamp, 1))
+              self.connect(self.stamp, self)
+              self.msg_connect(self.stamp, "status", self, "source_status")
+              self._keep = [raw, dc]
 
 
       class blk(gr.sync_block):
           """Design-time stub: GRC reads the ports from here. At run time __new__ returns the hierarchical source."""
 
           def __new__(cls, source=None, meta="", db_capture=1, amp_db=14, lna_db=32, vga_db=20, synth_gain_db=0,
-                      work=""):
+                      work="", sample_limit=0, synth_strong_demod=False):
               if source is None:
                   return super().__new__(cls)
               global lib
               import fm_source_lib
               lib = fm_source_lib
-              return Source(source, meta, db_capture, amp_db, lna_db, vga_db, synth_gain_db, work)
+              return Source(source, meta, db_capture, amp_db, lna_db, vga_db, synth_gain_db, work,
+                            sample_limit, synth_strong_demod)
 
           def __init__(self, source=None, meta="", db_capture=1, amp_db=14, lna_db=32, vga_db=20, synth_gain_db=0,
-                       work=""):
+                       work="", sample_limit=0, synth_strong_demod=False):
               super().__init__("fm_source", in_sig=None, out_sig=[np.complex64])
               self.message_port_register_out(pmt.intern("source_status"))
     source: source
@@ -399,6 +398,8 @@ blocks:
     vga_db: vga_db
     synth_gain_db: synth_gain_db
     work: work
+    sample_limit: sample_limit
+    synth_strong_demod: synth_strong_demod
     alias: ''
     affinity: ''
     comment: ''
@@ -420,10 +421,10 @@ blocks:
     comment: ''
     source_code: |
       """Helpers of fm_source: constants, input refusal, the database cache, the synthetic floor filter and the two
-      stream blocks (tag stamp and quality meter). The stream blocks are native-rate pass-through or decimated: per
-      sample work is in GNU Radio blocks; Python sees one value per 8192 samples (the PSD frame) and one message per
-      PSD window."""
+      stream operations. DC removal is native; a single batched NumPy pass handles quality and tags and
+      produces one message per PSD window."""
       import hashlib
+      from collections import deque
       import json
       import math
       import os
@@ -443,6 +444,8 @@ blocks:
       FRAMES_PER_WINDOW = 244           # frames per PSD window
       WINDOW = FRAME * FRAMES_PER_WINDOW  # 1 998 848 samples = 0.09994240 s
       BLOCK_WINDOWS = 100
+      IO_BATCH = 1 << 16
+      IO_BUFFER = 1 << 18
       CLIP_LEVEL = 0.99
       WEAK_DBFS = -20.0
       DATA_TYPES = ("ci8", "ci8_le", "ci8_be")
@@ -458,6 +461,16 @@ blocks:
           (91.7, -20.0, 75), (95.7, -30.0, 50), (99.7, -40.0, 75), (101.2, -35.0, 50),
           (101.7, -45.0, 50), (103.7, -52.0, 50), (105.7, -45.0, 50),
       )
+      SYNTH_STRONG_LEVELS = {95.7: -26.0, 99.7: -26.0, 101.2: -28.0}
+
+
+      def synth_stations(strong_demod):
+          if not strong_demod:
+              return SYNTH_STATIONS
+          return tuple((f, SYNTH_STRONG_LEVELS.get(f, level), deviation)
+                       for f, level, deviation in SYNTH_STATIONS)
+
+
       SYNTH_NOISE_SIGMA = 0.01          # complex noise E|n|^2 = 1e-4 -> -60 dBFS per 200 kHz with |H|^2 = 10^(r/10)
       SYNTH_FIR_TAPS = 257
       SYNTH_FIR_GRID = 4096
@@ -586,76 +599,67 @@ blocks:
           return gr_filter.fft_filter_ccc(1, ripple_taps())
 
 
-      class Stamp(gr.sync_block):
-          """Pass-through that writes the t_samples tag at every PSD window start (absolute, from 0) and
-          re-emits loop_boundary tags of database replays (the tag at sample 0 is the first loop, not a wrap).
-          The copy is one vector assignment per call; propagation is off so only these tags leave the block."""
+      class Stamp(gr.basic_block):
+          """Batch-aligned quality meter and tagged output of the DC-corrected stream."""
 
-          def __init__(self, period=WINDOW):
-              gr.sync_block.__init__(self, "fm_source stamp", in_sig=[np.complex64], out_sig=[np.complex64])
+          def __init__(self, cfg, sample_limit=0):
+              gr.basic_block.__init__(self, "fm_source stamp", in_sig=[np.complex64, np.complex64],
+                                      out_sig=[np.complex64])
               self.set_tag_propagation_policy(gr.TPP_DONT)
-              self.set_output_multiple(1 << 16)      # large calls: the Python overhead per call caps the rate
-              self.set_min_output_buffer(1 << 18)
-              self.period = int(period)
+              self.set_min_output_buffer(IO_BUFFER)
+              self.cfg = dict(cfg)
+              self.sample_limit = sample_limit
+              self.track_loops = cfg["source"] == "database"
+              self.processed = 0
               self.key_loop = pmt.intern("loop_boundary")
               self.key_t = pmt.intern("t_samples")
-
-          def work(self, input_items, output_items):
-              x = input_items[0]
-              n = len(x)
-              start = self.nitems_read(0)
-              output_items[0][:n] = x
-              for tag in self.get_tags_in_window(0, 0, n, self.key_loop):
-                  if tag.offset > 0:
-                      self.add_item_tag(0, tag.offset, self.key_loop, tag.value)
-              first = -(-start // self.period) * self.period
-              for off in range(first, start + n, self.period):
-                  self.add_item_tag(0, off, self.key_t, pmt.from_uint64(off))
-              return n
-
-
-      class QualityMeter(gr.sync_block):
-          """Sink for the four decimated streams of the source: per PSD frame (8192 samples) the sums of I and Q
-          of the raw samples, the clip count (|I| or |Q| >= 0.99) and the peak |x| of the DC-removed samples. The
-          loop_boundary tags travel on the I-sum stream (one item per frame). One source_status message per
-          PSD window goes out on the port 'status'."""
-
-          def __init__(self, cfg):
-              gr.sync_block.__init__(self, "fm_source quality", in_sig=[np.float32] * 4, out_sig=None)
-              self.cfg = dict(cfg)
-              self.message_port_register_out(pmt.intern("status"))
-              self.frames = 0
+              self.status_port = pmt.intern("status")
+              self.message_port_register_out(self.status_port)
               self.sum_i = 0.0
               self.sum_q = 0.0
-              self.clip = 0.0
+              self.clip = 0
               self.peak = 0.0
               self.window_loop = False
-              self.loop_seen = False
               self.weak = False
               self.printed = set()
+              self.recent_status = deque(maxlen=2 * BLOCK_WINDOWS + 2)
+              self.final_status = None
 
-          def work(self, input_items, output_items):
-              i_sum, q_sum, clip, peak = input_items
-              n = len(i_sum)
-              base = self.nitems_read(0)
-              loop_offsets = [t.offset for t in self.get_tags_in_window(0, 0, n, pmt.intern("loop_boundary"))
-                              if t.offset > 0]
+          def forecast(self, noutput_items, ninputs):
+              # A fixed output multiple cannot relax at EOF. Request the exact remainder instead.
+              need = min(IO_BATCH, self.sample_limit - self.processed) if self.sample_limit else IO_BATCH
+              return [max(1, need)] * ninputs
+
+          def general_work(self, input_items, output_items):
+              raw, dc = input_items
+              n = min(len(raw), len(dc), len(output_items[0]))
+              output_items[0][:n] = dc[:n]
+              start = self.processed
+              loop_offsets = []
+              if self.track_loops:
+                  for tag in self.get_tags_in_window(0, 0, n, self.key_loop):
+                      if tag.offset > 0:
+                          self.add_item_tag(0, tag.offset, self.key_loop, tag.value)
+                          loop_offsets.append(int(tag.offset))
+              first = -(-start // WINDOW) * WINDOW
+              for off in range(first, start + n, WINDOW):
+                  self.add_item_tag(0, off, self.key_t, pmt.from_uint64(off))
+
               k = 0
               while k < n:
-                  take = min(FRAMES_PER_WINDOW - (self.frames % FRAMES_PER_WINDOW), n - k)
+                  take = min(WINDOW - self.processed % WINDOW, n - k)
                   seg = slice(k, k + take)
-                  self.sum_i += float(np.sum(i_sum[seg], dtype=np.float64))
-                  self.sum_q += float(np.sum(q_sum[seg], dtype=np.float64))
-                  self.clip += float(np.sum(clip[seg], dtype=np.float64))
-                  self.peak = max(self.peak, float(np.max(peak[seg])))
-                  for off in loop_offsets:
-                      if base + k <= off < base + k + take:
-                          self.window_loop = True
-                          self.loop_seen = True
-                  self.frames += take
+                  self.sum_i += float(np.sum(raw[seg].real, dtype=np.float64))
+                  self.sum_q += float(np.sum(raw[seg].imag, dtype=np.float64))
+                  self.clip += int(np.count_nonzero((np.abs(raw[seg].real) >= CLIP_LEVEL) |
+                                                    (np.abs(raw[seg].imag) >= CLIP_LEVEL)))
+                  self.peak = max(self.peak, float(np.max(np.abs(dc[seg]))))
+                  self.window_loop |= any(start + k <= off < start + k + take for off in loop_offsets)
                   k += take
-                  if self.frames % FRAMES_PER_WINDOW == 0:
+                  self.processed += take
+                  if self.processed % WINDOW == 0:
                       self._window_done()
+              self.consume_each(n)
               return n
 
           def _peak_dbfs(self):
@@ -667,16 +671,16 @@ blocks:
                   print(f"warning: {name}: {text}", flush=True)
 
           def _window_done(self):
-              window = self.frames // FRAMES_PER_WINDOW - 1
-              t = (window + 1) * WINDOW
-              samples = self.frames * FRAME
+              samples = self.processed
               clip_pct = 100.0 * self.clip / samples
-              if (window + 1) % BLOCK_WINDOWS == 0:
+              if (samples // WINDOW) % BLOCK_WINDOWS == 0:
                   self.weak = self._peak_dbfs() < WEAK_DBFS
-              self._publish(t, samples, clip_pct, self.window_loop)
+              msg = self._status(samples, samples, clip_pct, self.window_loop)
+              self.recent_status.append(msg)
+              self.message_port_pub(self.status_port, msg)
               self.window_loop = False
 
-          def _publish(self, t, samples, clip_pct, loop):
+          def _status(self, t, samples, clip_pct, loop):
               cfg = self.cfg
               warnings = []
               if clip_pct > 0:
@@ -692,15 +696,14 @@ blocks:
                   "vga_db": cfg["vga_db"], "warnings": warnings, "centre_hz": cfg["centre_hz"],
                   "sample_rate_hz": FS, "source": cfg["source"], "source_detail": cfg["source_detail"],
               }
-              self.message_port_pub(pmt.intern("status"), pmt.to_pmt(msg))
+              return pmt.to_pmt(msg)
 
           def stop(self):
               # A run that ends inside a block is judged on its partial block (per-block weak_peak rule).
-              windows = self.frames // FRAMES_PER_WINDOW
-              if windows and windows % BLOCK_WINDOWS:
+              samples = self.processed
+              if samples:
                   self.weak = self._peak_dbfs() < WEAK_DBFS
-                  if self.weak:
-                      self._announce("weak_peak", f"run-to-date peak {self._peak_dbfs():.1f} dBFS is below -20 dBFS")
+                  self.final_status = self._status(samples, samples, 100.0 * self.clip / samples, self.window_loop)
               return True
   states:
     bus_sink: false
