@@ -4,7 +4,7 @@ dist/
 flows/*/grc/*.py
 flows/*/grc/live/*.py
 
-# Local Code Agent
+# Local agent folders
 .atl/
 lancedb/
 

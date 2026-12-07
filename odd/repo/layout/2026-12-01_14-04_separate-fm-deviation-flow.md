@@ -57,7 +57,7 @@ Decisions:
   package yet. The new flow gets its own `flows/<name>/` folder when it is defined.
 - `paper/` describes this flow, so it moves with it.
 - Existing local `runs/` and `dist/` move too, which keeps the cached recording usable.
-- `.atl/`, `lancedb/` and `__pycache__/` are local artifacts and stay out of the layout.
+- `__pycache__/` is a local artifact and stays out of the layout.
 - `VERSION` goes from `0.0.1` to `0.1.0`: launch paths change, and before `1.0.0` a
   breaking change increments MINOR.
 
@@ -123,8 +123,8 @@ Checks (pass/fail/skip), identical before and after the move:
 - T3, T7, T9: passed in validation (paper: 8 pages, cleaned with `latexmk -c`).
 - T4, T5: the extra back link was removed; the flow README differs from the original
   only in two working-directory sentences.
-- T6, T10: `articles/` subfolders, `__pycache__/`, the preprocessing guide, `.atl/` and
-  `lancedb/` descriptions fixed; root README links re-checked on disk. Links into
+- T6, T10: `articles/` subfolders, `__pycache__/` and the preprocessing guide
+  descriptions fixed; root README links re-checked on disk. Links into
   `odd/` work for a clone only once this plan is committed.
 - T8 (accepted 2026-12-02): results match and rebuilt outputs are byte-identical before
   and after the move. Deviation from the literal criterion: `build_full.py --all` already

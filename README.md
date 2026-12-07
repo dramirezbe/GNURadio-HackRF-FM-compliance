@@ -46,7 +46,6 @@ uv run python ...     # run anything with the .venv interpreter (or .venv/bin/py
 .
 ├── .agents/skills/              agent skills (git flow, ODD methodology)
 ├── .claude/skills/              identical copy of the same skills
-├── .atl/                        local agent cache (ignored)
 ├── .git/                        git metadata
 ├── articles/                    reference literature and project specifications
 │   ├── base_article/            two papers (.md and .pdf) and z0_SpectrumSensingFM0_assets/
@@ -75,7 +74,6 @@ uv run python ...     # run anything with the .venv interpreter (or .venv/bin/py
 │       ├── generated/           grcc output (ignored)
 │       └── runs/                run outputs and own captures (ignored)
 ├── .venv/                       Python virtual environment (ignored)
-├── lancedb/                     local vector store, empty (ignored)
 ├── odd/
 │   ├── full/screening/          plan of the fm-full flow
 │   ├── occupancy/screening/     plan of the occupancy flow
@@ -99,11 +97,9 @@ uv run python ...     # run anything with the .venv interpreter (or .venv/bin/py
 |---|---|
 | `.agents/skills/` | Agent skills: `dramirezbe-git-flow` (branches, commits, pull requests, versions) and `dramirezbe-ODD-methodology` (plan, implement and verify changes). |
 | `.claude/skills/` | Identical copy of the same two skills. |
-| `.atl/` | Local agent cache (a skill registry). Ignored by git. |
 | `.git/` | Git metadata. Not part of the working tree. |
 | `articles/` | Shared reference material, independent of any flow. Contains the three project specifications (PDFs); `papers/` (reference papers on SDR system design for monitoring, each as `.md` and `.pdf` named `<topic>_<first author>`); `base_article/` (two papers, each as `.md` and `.pdf`, plus `z0_SpectrumSensingFM0_assets/` with a third document in `.md` and `.pdf` and two images); `DesignSDR-2021-27nov2026/` (SDR design report as `.tex`, `.pdf` and `references.bib`); and `verification_article/` (a calibrated-SDR spectrum sensing paper, the `AutomatedTestsInGNURadioCompanion` slide deck and `LINKS.md`). See [Where to find things](#where-to-find-things). |
 | `flows/` | One folder per GNU Radio flow: `fm-deviation/`, `fm-occupancy/` and `fm-full/`. |
-| `lancedb/` | Empty local LanceDB folder. Ignored by git. |
 | `odd/` | Change plans written with the ODD methodology, grouped as `odd/<subsystem>/<module>/`. Currently `odd/full/screening/`, `odd/occupancy/screening/`, `odd/repo/environment/` and `odd/repo/layout/`. |
 | `.gitignore` | Ignore rules for caches, generated flow outputs and local agent state. |
 | `AGENTS.md` | Repository instructions for agents: folder purpose, placement rules and optional skills. |
