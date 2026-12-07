@@ -51,6 +51,7 @@ uv run python ...     # run anything with the .venv interpreter (or .venv/bin/py
 ├── articles/                    reference literature and project specifications
 │   ├── base_article/            two papers (.md and .pdf) and z0_SpectrumSensingFM0_assets/
 │   └── verification_article/    slide deck on automated GNU Radio Companion tests
+├── generator-hackrf/            synthetic FM dataset generator with HackRF-like impairments (notebook, PDF)
 ├── flows/
 │   ├── fm-deviation/            FM deviation monitoring flow
 │   │   ├── docs/                stage guides

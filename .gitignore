@@ -13,3 +13,6 @@ generated/
 
 # Python virtual environment (created by ./setup_env.sh)
 .venv/
+
+# Output of generator-hackrf/DatasetFM_Generator.ipynb
+generator-hackrf/dataset_fm_hackrf_*/

@@ -10,6 +10,8 @@
   - `docs/`: stage and operation guides.
   - `paper/`: description document (LaTeX and PDF).
   - `runs/` and `dist/`: generated run outputs, cached inputs and compiled ZIP.
+- `generator-hackrf/`: reference synthetic FM dataset generator (notebook and PDF) with HackRF-like impairments;
+  `flows/fm-full` `--synth` reuses its IQ imbalance model. Its dataset output is ignored.
 - `articles/`: shared reference material (literature, project specifications) that no single flow owns.
 - `odd/<subsystem>/<module>/`: change plans written with the ODD methodology.
 - `.agents/skills/` and `.claude/skills/`: agent skills (identical copies).

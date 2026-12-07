@@ -41,6 +41,9 @@ If the catalog cannot be read, measurement continues and the comparison is marke
 Choose exactly one of `--synth`, `--database` or `--real`. Database mode loops a cached SigMF capture
 (`--capture N`) or a local pair (`--meta PATH`). Real mode requires exclusive access to the HackRF and accepts
 `--amp`, `--lna` and `--vga`. The planned live checks use `--amp 14 --lna 16 --vga 14` temporarily.
+Synth mode accepts `--synth-gain DB` and a HackRF-like IQ imbalance, `--synth-iq-gain DB` and
+`--synth-iq-phase DEG` (default 0; see [contracts section 2](docs/contracts.md)). The imbalance mirrors each
+station to `2·97.7 MHz − f`.
 
 Both launchers accept `--measurement-min-margin-db DB` for the OBW and deviation validity gates. The default
 is 20 dB. Use `--measurement-min-margin-db 10` for the margin trial. This does not change detection or the

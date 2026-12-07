@@ -195,6 +195,26 @@ blocks:
     coordinate: [10, 910]
     rotation: 0
     state: enabled
+- name: synth_iq_gain_db
+  id: parameter
+  parameters:
+    label: Synth IQ gain imbalance dB
+    value: '0'
+    type: eng_float
+  states:
+    coordinate: [10, 1010]
+    rotation: 0
+    state: enabled
+- name: synth_iq_phase_deg
+  id: parameter
+  parameters:
+    label: Synth IQ phase imbalance deg
+    value: '0'
+    type: eng_float
+  states:
+    coordinate: [10, 1110]
+    rotation: 0
+    state: enabled
 - name: core
   id: epy_block
   parameters:
@@ -217,14 +237,21 @@ blocks:
       lib = None
 
 
-      def resolve(source, meta, capture, amp_db, lna_db, vga_db, synth_gain_db, work, synth_strong_demod):
+      def resolve(source, meta, capture, amp_db, lna_db, vga_db, synth_gain_db, work, synth_strong_demod,
+                  synth_iq_gain_db=0.0, synth_iq_phase_deg=0.0):
           """Validate the parameters and return the source description (refuses bad input before any block exists)."""
           if source not in ("hackrf", "synth", "database"):
               lib.refuse("source must be hackrf, synth or database")
           cfg = dict(source=source, amp_db=None, lna_db=None, vga_db=None, synth_gain_db=0.0, work=work,
-                     centre_hz=lib.LIVE_CENTRE_HZ, meta=None, capture=None)
-          if source != "synth" and (float(synth_gain_db) != 0 or synth_strong_demod):
+                     centre_hz=lib.LIVE_CENTRE_HZ, meta=None, capture=None,
+                     synth_iq_gain_db=0.0, synth_iq_phase_deg=0.0)
+          iq_gain, iq_phase = float(synth_iq_gain_db), float(synth_iq_phase_deg)
+          if source != "synth" and (float(synth_gain_db) != 0 or synth_strong_demod or iq_gain or iq_phase):
               lib.refuse("synthetic options only apply to --synth")
+          if not (math.isfinite(iq_gain) and abs(iq_gain) <= lib.SYNTH_IQ_GAIN_DB_MAX):
+              lib.refuse(f"synth IQ gain imbalance must be within ±{lib.SYNTH_IQ_GAIN_DB_MAX} dB")
+          if not (math.isfinite(iq_phase) and abs(iq_phase) <= lib.SYNTH_IQ_PHASE_DEG_MAX):
+              lib.refuse(f"synth IQ phase imbalance must be within ±{lib.SYNTH_IQ_PHASE_DEG_MAX} degrees")
           if source == "hackrf":
               if amp_db not in (0, 14):
                   lib.refuse("amp_db must be 0 or 14")
@@ -252,6 +279,7 @@ blocks:
               if not work:
                   lib.refuse("--work is required for --synth (synth_truth.json is written there)")
               cfg["synth_gain_db"] = float(synth_gain_db)
+              cfg["synth_iq_gain_db"], cfg["synth_iq_phase_deg"] = iq_gain, iq_phase
               cfg["stations"] = lib.synth_stations(synth_strong_demod)
               cfg["source_detail"] = json.dumps({"synth_truth": str(Path(work).resolve() / "synth_truth.json")})
           return cfg
@@ -267,6 +295,8 @@ blocks:
               "synth_gain_db": cfg["synth_gain_db"],
               "stations": [dict(freq_mhz=f, level_dbfs=lvl, deviation_hz=dev * 1000, audio_hz=lib.SYNTH_AUDIO_HZ)
                            for f, lvl, dev in cfg["stations"]],
+              "iq_imbalance": lib.iq_imbalance_truth(cfg["synth_iq_gain_db"], cfg["synth_iq_phase_deg"],
+                                                     cfg["stations"]),
           }
           path = Path(cfg["work"]) / "synth_truth.json"
           path.parent.mkdir(parents=True, exist_ok=True)
@@ -322,6 +352,17 @@ blocks:
               hier.connect(total, (add, 0))
               hier.connect(part, (add, 1))
               total = add
+          if cfg["synth_iq_gain_db"] or cfg["synth_iq_phase_deg"]:
+              # HackRF-like mixer IQ imbalance (widely linear): y = alpha * x + beta * conj(x), applied to the
+              # stations and the noise before the DC offset, the drive and the int8 quantisation.
+              alpha, beta = lib.iq_imbalance_coeffs(cfg["synth_iq_gain_db"], cfg["synth_iq_phase_deg"])
+              direct = blocks.multiply_const_vcc((alpha,))
+              conj = blocks.conjugate_cc()
+              mirror = blocks.multiply_const_vcc((beta,))
+              mixed = blocks.add_vcc(1)
+              hier.connect(total, direct, (mixed, 0))
+              hier.connect(total, conj, mirror, (mixed, 1))
+              total = mixed
           dc = blocks.add_const_vcc((complex(*lib.SYNTH_DC),))
           scale = blocks.multiply_const_vcc((gain,))
           quant = blocks.complex_to_interleaved_char(False, 128.0)
@@ -337,11 +378,12 @@ blocks:
           """One complex output (DC removed, tagged) and the source_status message port."""
 
           def __init__(self, source, meta, capture, amp_db, lna_db, vga_db, synth_gain_db, work,
-                       sample_limit, synth_strong_demod):
+                       sample_limit, synth_strong_demod, synth_iq_gain_db=0.0, synth_iq_phase_deg=0.0):
               gr.hier_block2.__init__(self, "fm_source", gr.io_signature(0, 0, 0),
                                       gr.io_signature(1, 1, gr.sizeof_gr_complex))
               self.message_port_register_hier_out("source_status")
-              cfg = resolve(source, meta, capture, amp_db, lna_db, vga_db, synth_gain_db, work, synth_strong_demod)
+              cfg = resolve(source, meta, capture, amp_db, lna_db, vga_db, synth_gain_db, work, synth_strong_demod,
+                            synth_iq_gain_db, synth_iq_phase_deg)
               self.cfg = cfg
               if source == "hackrf":
                   raw = make_hackrf(self, cfg)
@@ -377,17 +419,19 @@ blocks:
           """Design-time stub: GRC reads the ports from here. At run time __new__ returns the hierarchical source."""
 
           def __new__(cls, source=None, meta="", db_capture=1, amp_db=14, lna_db=32, vga_db=20, synth_gain_db=0,
-                      work="", sample_limit=0, synth_strong_demod=False):
+                      work="", sample_limit=0, synth_strong_demod=False, synth_iq_gain_db=0.0,
+                      synth_iq_phase_deg=0.0):
               if source is None:
                   return super().__new__(cls)
               global lib
               import fm_source_lib
               lib = fm_source_lib
               return Source(source, meta, db_capture, amp_db, lna_db, vga_db, synth_gain_db, work,
-                            sample_limit, synth_strong_demod)
+                            sample_limit, synth_strong_demod, synth_iq_gain_db, synth_iq_phase_deg)
 
           def __init__(self, source=None, meta="", db_capture=1, amp_db=14, lna_db=32, vga_db=20, synth_gain_db=0,
-                       work="", sample_limit=0, synth_strong_demod=False):
+                       work="", sample_limit=0, synth_strong_demod=False, synth_iq_gain_db=0.0,
+                       synth_iq_phase_deg=0.0):
               super().__init__("fm_source", in_sig=None, out_sig=[np.complex64])
               self.message_port_register_out(pmt.intern("source_status"))
     source: source
@@ -400,6 +444,8 @@ blocks:
     work: work
     sample_limit: sample_limit
     synth_strong_demod: synth_strong_demod
+    synth_iq_gain_db: synth_iq_gain_db
+    synth_iq_phase_deg: synth_iq_phase_deg
     alias: ''
     affinity: ''
     comment: ''
@@ -474,6 +520,36 @@ blocks:
       SYNTH_NOISE_SIGMA = 0.01          # complex noise E|n|^2 = 1e-4 -> -60 dBFS per 200 kHz with |H|^2 = 10^(r/10)
       SYNTH_FIR_TAPS = 257
       SYNTH_FIR_GRID = 4096
+      # HackRF-like IQ imbalance (off by default). The generator-hackrf dataset draws gain within ±0.9 dB and phase
+      # within ±6 degrees; the limits below only refuse nonsense values.
+      SYNTH_IQ_GAIN_DB_MAX = 3.0
+      SYNTH_IQ_PHASE_DEG_MAX = 20.0
+
+
+      def iq_imbalance_coeffs(gain_db, phase_deg):
+          """Widely linear IQ imbalance y = alpha * x + beta * conj(x); (0, 0) gives alpha = 1, beta = 0."""
+          g = 10 ** (gain_db / 20)
+          phi = math.radians(phase_deg)
+          alpha = 0.5 * (1 + g * complex(math.cos(phi), -math.sin(phi)))
+          beta = 0.5 * (1 - g * complex(math.cos(phi), math.sin(phi)))
+          return alpha, beta
+
+
+      def iq_imbalance_truth(gain_db, phase_deg, stations):
+          """Truth of the imbalance: |alpha|^2 on every station and the noise, and one image per station at the
+          mirrored offset, |beta|^2 below it (levels nominal, before synth_gain_db, like the station levels)."""
+          alpha, beta = iq_imbalance_coeffs(gain_db, phase_deg)
+          a2, b2 = abs(alpha) ** 2, abs(beta) ** 2
+          image_db = 10 * math.log10(b2) if b2 > 0 else None
+          return {
+              "gain_db": gain_db, "phase_deg": phase_deg,
+              "alpha": [alpha.real, alpha.imag], "beta": [beta.real, beta.imag],
+              "direct_gain_db": round(10 * math.log10(a2), 4),
+              "image_rejection_db": None if image_db is None else round(10 * math.log10(a2 / b2), 4),
+              "images": [] if image_db is None else [
+                  dict(freq_mhz=round((2 * LIVE_CENTRE_HZ / 1e6 - f), 4), of_mhz=f, level_dbfs=round(lvl + image_db, 4))
+                  for f, lvl, _ in stations],
+          }
 
       FLOW_ROOT = Path(__file__).resolve().parents[1] if globals().get("__file__") else Path.cwd()
       INPUTS = FLOW_ROOT / "runs" / "inputs"

@@ -56,7 +56,8 @@ blocks:
           # GRC evaluates parameters while compiling, without parsing sys.argv or touching runtime inputs.
           if _config is None:
               return dict(source="synth", meta="", capture=1, amp_db=14, lna_db=32, vga_db=20,
-                          synth_gain_db=0.0, synth_strong_demod=False, sample_limit=0,
+                          synth_gain_db=0.0, synth_strong_demod=False, synth_iq_gain_db=0.0,
+                          synth_iq_phase_deg=0.0, sample_limit=0,
                           work="", centre_hz=97700000, stations="manizales_stations.json",
                           run_id="", started_utc="", seconds=None, gains=None, source_detail={},
                           demod=False, freq_mhz=99.7, measurement_min_margin_db=20.0)
@@ -470,6 +471,8 @@ blocks:
     vga_db: 'cli.params()[''vga_db'']'
     synth_gain_db: 'cli.params()[''synth_gain_db'']'
     synth_strong_demod: 'cli.params()[''synth_strong_demod'']'
+    synth_iq_gain_db: 'cli.params()[''synth_iq_gain_db'']'
+    synth_iq_phase_deg: 'cli.params()[''synth_iq_phase_deg'']'
     sample_limit: 'cli.params()[''sample_limit'']'
     work: 'cli.params()[''work'']'
   states:
