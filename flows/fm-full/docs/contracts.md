@@ -26,7 +26,7 @@ this file wins; the differences are listed in section 18.
 | DC removal | `blocks.correctiq`, once, before the PSD/demod split. Run-level DC estimate `dc_i`, `dc_q` is recorded. |
 | Gains (live only) | `--amp` ∈ {0, 14} dB (default 14); `--lna` ∈ {0, 8, …, 40} dB (default 32); `--vga` ∈ {0, 2, …, 62} dB (default 20). Recorded as `amp_db`, `lna_db`, `vga_db`. `null` for `--database` and `--synth`. |
 | Sources | `--real` (HackRF, exclusive access), `--synth` (synthetic FM stations, known truth), `--database` (replay of a SigMF capture from the IQ database, looped). Exactly one is given. |
-| Other CLI | `--capture N` (database capture index, default 1), `--meta PATH` (local SigMF `.sigmf-meta` + `.sigmf-data` pair instead of the cached download; cache `flows/fm-full/runs/inputs/`, files `NN_98MHz_20Ms_L16dB_G16dB_NoAmp.sigmf-meta|data` with `NN` = capture as two digits, downloaded when missing from `https://raw.githubusercontent.com/dramirezbe/DataBase-IQ-FM-88MHz-108MHz/main/`), `--work PATH` (run folder, default `runs/<run_id>/`), `--seconds S` (finite run; without it the run lasts until the window is closed), `--synth-gain DB` (synth only, default 0) |
+| Other CLI | `--capture N` (database capture index, default 1), `--meta PATH` (local SigMF `.sigmf-meta` + `.sigmf-data` pair instead of the cached download; cache `flows/fm-full/runs/inputs/`, files `NN_98MHz_20Ms_L16dB_G16dB_NoAmp.sigmf-meta|data` with `NN` = capture as two digits, downloaded when missing from `https://raw.githubusercontent.com/dramirezbe/DataBase-IQ-FM-88MHz-108MHz/main/`), `--work PATH` (run folder, default `runs/<run_id>/`), `--seconds S` (finite run; without it the run lasts until the window is closed), `--synth-gain DB` (synth only, default 0), `--synth-iq-gain DB` and `--synth-iq-phase DEG` (synth only, default 0, HackRF-like IQ imbalance) |
 | Run id | `YYYYMMDD_HHMMSS_<source>`, for example `20261204_101500_database` |
 
 **Source quality** (clip % on the raw samples before DC removal, because clipping is an ADC property; peak on the DC-removed samples):
@@ -79,9 +79,22 @@ The optional `--synth-strong-demod` fixture sets 95.7, 99.7 and 101.2 MHz to −
 respectively, without changing the default PSD fixture, deviation, raster or noise. The stronger tones target
 deviation checks, where discriminator noise has a larger effect on high percentiles than on the channel power.
 
+**HackRF-like IQ imbalance** (optional, off by default, taken from `generator-hackrf/DatasetFM_Generator.ipynb`):
+`--synth-iq-gain DB` (|value| ≤ 3) and `--synth-iq-phase DEG` (|value| ≤ 20) apply the widely linear mixer model
+`y = α·x + β·conj(x)`, with `g = 10^(DB/20)`, `φ` in radians, `α = (1 + g·e^(−jφ))/2` and `β = (1 − g·e^(+jφ))/2`.
+It acts on the summed stations and noise, before the DC offset, `--synth-gain` and the int8 quantisation, as in the
+notebook. Every station and the floor are scaled by `|α|²`, and each station gets an image at `2·centre − f`
+(`2·97.7 MHz − f`), `10·log10(|β|²)` dB below its nominal level. The notebook draws gain within ±0.9 dB and phase
+within ±6°; at those extremes the image rejection is 22.7 dB, so the 91.7 MHz image lands on 103.7 MHz at about
+−42 dBFS, over the −52 dBFS station. The other notebook settings (random stations, multi-tone audio, random SNR, DC and
+drive) are not used: stations, levels, deviation, floor, ripple and DC stay as above. With both values 0 the graph has
+no imbalance blocks and the output is unchanged.
+
 `synth_truth.json` (written in the run folder): `{"centre_hz", "sample_rate_hz", "floor_dbfs_per_200khz", "floor_effective_dbfs_per_200khz",
 "ripple_db", "ripple_period_hz", "dc": [i, q], "synth_gain_db", "stations": [{"freq_mhz", "level_dbfs",
-"deviation_hz", "audio_hz"}]}`.
+"deviation_hz", "audio_hz"}], "iq_imbalance": {"gain_db", "phase_deg", "alpha": [re, im], "beta": [re, im],
+"direct_gain_db", "image_rejection_db", "images": [{"freq_mhz", "of_mhz", "level_dbfs"}]}}`. With no imbalance,
+`image_rejection_db` is `null` and `images` is empty. Image levels are nominal, before `synth_gain_db`.
 
 ## 3. PSD chain (`fm_psd`)
 
@@ -524,6 +537,7 @@ The values above are illustrative.
 | Synth ripple | ±1, period 1 500 000 | dB, Hz | source (synth) |
 | Synth floor | −60 (effective ≈ −59.6 with int8 noise) | dBFS per 200 kHz | source (synth) |
 | Synth DC | 0.01 + 0.005j | full scale | source (synth) |
+| `--synth-iq-gain`, `--synth-iq-phase` | 0, 0 (default; limits ±3 dB, ±20°) | dB, degrees | source (synth) |
 
 ## 16. Operator panel (Qt, display only)
 

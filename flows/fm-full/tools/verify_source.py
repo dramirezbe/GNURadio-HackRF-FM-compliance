@@ -9,6 +9,9 @@ Builds the graphs first (tools/build.py), then:
   c  database capture 01 (cached or downloaded): 98.0 MHz at 20 MS/s, loops past 1.31 s (loop_boundary tag after
      the wrap) and t_samples tags every 1 998 848 samples.
   d  a --meta with a wrong sample rate (and a wrong datatype) is refused.
+  e  synth with the HackRF-like IQ imbalance (--synth-iq-gain 0.9 --synth-iq-phase 6, the generator-hackrf
+     extremes): the truth records alpha, beta and one image per station; every station and the images in empty
+     channels sit at their predicted channel power (alpha on the station, beta on its mirror, both on the floor).
 
 Usage (from flows/fm-full/):  uv run python tools/verify_source.py
 Exit status 0 when every check passes, 1 otherwise. Run files go to runs/verify_source/ (not committed).
@@ -195,6 +198,61 @@ def check_database(results):
     (work / "dump.c64").unlink(missing_ok=True)
 
 
+IQ_GAIN_DB, IQ_PHASE_DEG = 0.9, 6.0
+
+
+def check_iq_imbalance(results):
+    work = RUNS / "synth_iq"
+    if work.exists():
+        shutil.rmtree(work)
+    rc, out = run_graph(["--synth", "--synth-iq-gain", IQ_GAIN_DB, "--synth-iq-phase", IQ_PHASE_DEG,
+                         "--seconds", 2, "--dump", work / "dump.c64"], work)
+    if rc != 0:
+        results.append(("e", False, f"graph failed (rc {rc}): {out[-400:]}"))
+        return
+    truth = json.loads((work / "synth_truth.json").read_text())
+    iq = truth.get("iq_imbalance") or {}
+    g, phi = 10 ** (IQ_GAIN_DB / 20), np.radians(IQ_PHASE_DEG)
+    alpha, beta = 0.5 * (1 + g * np.exp(-1j * phi)), 0.5 * (1 - g * np.exp(1j * phi))
+    a2, b2 = abs(alpha) ** 2, abs(beta) ** 2
+    images = {round(2 * CENTRE / 1e6 - f, 4): lvl + db(b2) for f, lvl in SYNTH_STATIONS}
+    ok_truth = (iq.get("gain_db") == IQ_GAIN_DB and iq.get("phase_deg") == IQ_PHASE_DEG
+                and abs(complex(*iq["alpha"]) - alpha) < 1e-9 and abs(complex(*iq["beta"]) - beta) < 1e-9
+                and abs(iq["image_rejection_db"] - db(a2 / b2)) < 1e-3
+                and {i["freq_mhz"]: round(i["level_dbfs"], 3) for i in iq["images"]}
+                == {f: round(v, 3) for f, v in images.items()})
+    results.append(("e.truth", ok_truth, f"iq_imbalance truth: rejection {iq.get('image_rejection_db')} dB, "
+                    f"{len(iq.get('images', []))} images" + ("" if ok_truth else f": {iq}")))
+
+    q = 2 * (1 / 128) ** 2 / 12 * 200e3 / FS
+
+    def expected(freq_mhz):
+        f_rel = freq_mhz * 1e6 - CENTRE
+        lin = a2 * 10 ** (floor_dbfs(f_rel) / 10) + b2 * 10 ** (floor_dbfs(-f_rel) / 10) + q
+        lin += sum(10 ** ((lvl + db(a2)) / 10) for f, lvl in SYNTH_STATIONS if abs(f - freq_mhz) < 1e-6)
+        lin += sum(10 ** (v / 10) for f, v in images.items() if abs(f - freq_mhz) < 1e-6)
+        return db(lin)
+
+    freqs, p = psd(work / "dump.c64")
+    stations = [f for f, _ in SYNTH_STATIONS]
+    # Images that land in empty channels and stand at least 3 dB over the floor are measurable on their own.
+    lone = [f for f in images if f not in stations and expected(f) - expected_floor(f, a2, b2, q) >= 3.0]
+    worst, lines = 0.0, []
+    for freq in stations + lone:
+        measured, want = channel_dbfs(freqs, p, freq * 1e6), expected(freq)
+        worst = max(worst, abs(measured - want))
+        lines.append(f"{freq}:{measured:.2f}/{want:.2f}")
+    ok = worst <= TOL_DB and bool(lone)
+    results.append(("e.channels", ok, f"stations + lone images {lone}: max |measured - truth| = {worst:.2f} dB "
+                    f"(tol {TOL_DB}); measured/truth dBFS: " + " ".join(lines)))
+    (work / "dump.c64").unlink(missing_ok=True)
+
+
+def expected_floor(freq_mhz, a2, b2, q):
+    f_rel = freq_mhz * 1e6 - CENTRE
+    return db(a2 * 10 ** (floor_dbfs(f_rel) / 10) + b2 * 10 ** (floor_dbfs(-f_rel) / 10) + q)
+
+
 def check_refusal(results):
     meta_dir = RUNS / "refusal"
     if meta_dir.exists():
@@ -222,7 +280,7 @@ def check_refusal(results):
 def main():
     parser = argparse.ArgumentParser(description="Verify the fm_source block (contracts section 2).")
     parser.add_argument("--skip-build", action="store_true", help="do not run tools/build.py first")
-    parser.add_argument("--only", choices=["a", "b", "c", "d"], help="run one group of checks")
+    parser.add_argument("--only", choices=["a", "b", "c", "d", "e"], help="run one group of checks")
     args = parser.parse_args()
     if not args.skip_build:
         build = subprocess.run([sys.executable, str(ROOT / "tools" / "build.py")], capture_output=True, text=True,
@@ -232,7 +290,7 @@ def main():
             return 1
     RUNS.mkdir(parents=True, exist_ok=True)
     results = []
-    groups = {"a": check_synth, "b": check_gain, "c": check_database, "d": check_refusal}
+    groups = {"a": check_synth, "b": check_gain, "c": check_database, "d": check_refusal, "e": check_iq_imbalance}
     for key, fn in groups.items():
         if args.only and args.only != key:
             continue

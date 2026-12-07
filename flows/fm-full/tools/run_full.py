@@ -37,6 +37,10 @@ def parse(argv, *, headless):
     parser.add_argument("--synth-gain", type=float, metavar="DB")
     parser.add_argument("--synth-strong-demod", action="store_true",
                         help="raise the CNR of selected synthetic deviation fixtures")
+    parser.add_argument("--synth-iq-gain", type=float, metavar="DB",
+                        help="HackRF-like IQ gain imbalance of the synthetic source (default 0)")
+    parser.add_argument("--synth-iq-phase", type=float, metavar="DEG",
+                        help="HackRF-like IQ phase imbalance of the synthetic source (default 0)")
     parser.add_argument("--demod", action="store_true", help="enable demod at startup")
     parser.add_argument("--freq", type=float, metavar="MHZ", help="tune and enable demod at startup")
     args = parser.parse_args(argv)
@@ -46,10 +50,13 @@ def parse(argv, *, headless):
         parser.error("--meta needs a .sigmf-meta file")
     if args.source != "hackrf" and any(x is not None for x in (args.amp, args.lna, args.vga)):
         parser.error("gain settings apply only to --real")
-    if args.source != "synth" and (args.synth_gain is not None or args.synth_strong_demod):
+    synth_only = (args.synth_gain, args.synth_iq_gain, args.synth_iq_phase)
+    if args.source != "synth" and (any(x is not None for x in synth_only) or args.synth_strong_demod):
         parser.error("synthetic settings apply only to --synth")
-    if args.synth_gain is not None and not math.isfinite(args.synth_gain):
-        parser.error("--synth-gain must be finite")
+    for name, value, limit in (("--synth-gain", args.synth_gain, math.inf), ("--synth-iq-gain", args.synth_iq_gain, 3.0),
+                               ("--synth-iq-phase", args.synth_iq_phase, 20.0)):
+        if value is not None and not (math.isfinite(value) and abs(value) <= limit):
+            parser.error(f"{name} must be finite" + ("" if limit == math.inf else f" and within ±{limit:g}"))
     if not math.isfinite(args.measurement_min_margin_db) or args.measurement_min_margin_db < 0:
         parser.error("--measurement-min-margin-db must be finite and non-negative")
     if args.seconds is not None and (not math.isfinite(args.seconds) or not 1 / FS <= args.seconds < 2**62 / FS):
@@ -98,7 +105,10 @@ def configure(argv, *, headless=False):
     return dict(source=args.source, centre_hz=int(centre), capture=capture, meta=str(meta) if meta else "",
                 seconds=args.seconds, sample_limit=0 if args.seconds is None else round(args.seconds * FS),
                 synth_gain_db=0.0 if args.synth_gain is None else args.synth_gain,
-                synth_strong_demod=args.synth_strong_demod, demod=args.demod or args.freq is not None,
+                synth_strong_demod=args.synth_strong_demod,
+                synth_iq_gain_db=0.0 if args.synth_iq_gain is None else args.synth_iq_gain,
+                synth_iq_phase_deg=0.0 if args.synth_iq_phase is None else args.synth_iq_phase,
+                demod=args.demod or args.freq is not None,
                 freq_mhz=freq, work=str(work), gains=gains, source_detail=detail, run_id=run_id,
                 started_utc=started.isoformat(), stations=str(STATIONS),
                 measurement_min_margin_db=args.measurement_min_margin_db,
@@ -134,7 +144,8 @@ def run_headless(config):
     tb = gr.top_block("fm-full (headless)", catch_exceptions=False)
     tb.src = fm_source(source=p["source"], meta=p["meta"], db_capture=p["capture"], amp_db=p["amp_db"],
                        lna_db=p["lna_db"], vga_db=p["vga_db"], work=p["work"], synth_gain_db=p["synth_gain_db"],
-                       sample_limit=p["sample_limit"], synth_strong_demod=p["synth_strong_demod"])
+                       sample_limit=p["sample_limit"], synth_strong_demod=p["synth_strong_demod"],
+                       synth_iq_gain_db=p["synth_iq_gain_db"], synth_iq_phase_deg=p["synth_iq_phase_deg"])
     tb.psd = fm_psd(centre_hz=p["centre_hz"], sample_rate=FS, stations_file=p["stations"],
                     measurement_min_margin_db=p["measurement_min_margin_db"])
     tb.dm = fm_demod(centre_hz=p["centre_hz"], sample_rate=FS, enabled=p["demod"], freq_mhz=p["freq_mhz"])
