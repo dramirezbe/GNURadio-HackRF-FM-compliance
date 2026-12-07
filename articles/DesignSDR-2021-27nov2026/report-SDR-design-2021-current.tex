@@ -1,0 +1,1046 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+% Load the Latin Modern map explicitly in case the local font map is outdated.
+\pdfmapfile{+lm.map}
+\usepackage[english]{babel}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{cite}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\title{Design of Systems with Software-Defined Radio,\\
+2021--present: A Design Guide from the State of the Art}
+\author{}
+\date{November 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This guide addresses how systems built \emph{around} a software-defined radio
+(SDR) are designed, as opposed to how an SDR device is designed from scratch. It
+extracts design practice from fourteen works published between 2021 and 2025 and
+organizes it by design stage: requirements and partitioning, platform selection,
+the radio-frequency (RF) chain, calibration of the SDR (gain, linearity, DC offset,
+in-phase and quadrature (IQ) imbalance, frequency and timing), the processing
+pipeline from acquisition through pre-processing to post-processing, buffering and
+latency, software and compute architecture, closed-loop operation, and
+validation. Application domains appear only as sources of evidence. Where the
+corpus does not cover a topic, the gap is stated.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ===========================================================================
+\section{Introduction and scope}
+% ===========================================================================
+
+An SDR moves a large part of the radio behavior into software, but it does not
+remove the physics around it. Antennas, analog components, oscillators,
+converters, host links and computers still constrain what the system can do. The
+reviewed works
+\cite{polese2023understanding,bonati2021intelligence,polese2023coloran,
+doro2022orchestran,shen2021spectrogram,shen2021deeplearning,shen2022scalable,
+pei2021ris,feng2022passive,mosquera2025cantar,jovanovic2023iq,cassagne2022dsel,
+xu2022demodulation,laskos2025latency} cover different applications; read
+together, they expose a common set of design decisions.
+
+\paragraph{Scope and limits.} The guide is limited to these fourteen references.
+Statements presented as guidelines are a synthesis of this corpus, not a
+systematic review of the field. The corpus is uneven: most works use radios from
+the USRP family, several share authors, and some topics (for example the
+zero-frequency spur caused by DC offset) are only partially covered. Background
+statements that do not come from the corpus are marked as such.
+
+\subsection{Reference architecture}
+
+The signal path of every system in the corpus can be described as the chain
+below. A general SDR places the RF front end, the converters and digital up-
+and down-conversion in the radio, and connects them through a high-speed link to a
+host that performs the signal processing in software~\cite{laskos2025latency}.
+
+\begin{enumerate}
+  \item \textbf{Antenna and propagation}: antennas, cables, controlled or
+        emulated channels.
+  \item \textbf{External analog front end}: balun, low-noise amplifiers (LNAs),
+        filters, bias tees, attenuators.
+  \item \textbf{SDR}: RF front end, mixers and local oscillator (LO), converters,
+        digital down- and up-conversion (DDC/DUC), on-board FPGA.
+  \item \textbf{Radio--host link}: USB, Ethernet or PCIe, with driver and
+        buffers.
+  \item \textbf{Host processing}: pre-processing, core processing and
+        post-processing, either in real time or on stored data.
+  \item \textbf{Application, control and storage}: decisions, feedback to
+        hardware, datasets.
+\end{enumerate}
+
+\subsection{Design stages}
+
+Table~\ref{tab:stages} gives the structure of this guide. The stages are
+iterative: a measurement taken during calibration or validation frequently
+changes an earlier decision.
+
+\begin{table}[ht]
+\centering
+\caption{Design stages and the question each one answers.}
+\label{tab:stages}
+\small
+\begin{tabularx}{\linewidth}{@{}P{4.3cm}Lc@{}}
+\toprule
+Stage & Design question & Section \\
+\midrule
+Requirements and partitioning & What must the system observe, decide and
+control? & \ref{sec:arch} \\
+Platform selection & Which radio, link and host satisfy those needs? &
+\ref{sec:platform} \\
+RF chain & What happens to the signal before digitization? & \ref{sec:rf} \\
+SDR calibration & How does the real hardware behave, and how is it corrected? &
+\ref{sec:cal} \\
+Processing pipeline & How are samples turned into results? & \ref{sec:pipe} \\
+Buffers, data flow and latency & Can the data move fast enough, and with what
+delay? & \ref{sec:buf} \\
+Impairments & Which imperfections are removed and which are kept? &
+\ref{sec:imp} \\
+Software and compute & How is the software organized, and where does each
+function run? & \ref{sec:sw} \\
+Closed loop and learning & How does the system adapt safely? & \ref{sec:loop} \\
+Validation & What evidence shows that it works? & \ref{sec:val} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ===========================================================================
+\section{Requirements and system partitioning}
+\label{sec:arch}
+% ===========================================================================
+
+\subsection{From application needs to engineering requirements}
+
+The design starts from quantities that can be verified:
+
+\begin{itemize}
+  \item \textbf{Frequency range and bandwidth}, which may directly bound the
+        resolution of the system. In a bistatic radar, limiting the acquired
+        bandwidth to 30\,MHz fixes the range resolution at
+        10\,m~\cite{feng2022passive}.
+  \item \textbf{RF performance}: impedance matching, gain and noise figure. A
+        radiometer design fixes a return loss better than 10\,dB, a gain between
+        10 and 30\,dB and a noise figure below 4\,dB before selecting
+        components~\cite{mosquera2025cantar}.
+  \item \textbf{Signal quality}, such as the image rejection a wideband
+        transceiver must provide~\cite{jovanovic2023iq} or the sensitivity a
+        receiver must reach~\cite{xu2022demodulation}.
+  \item \textbf{Throughput}, the information rate the software chain must sustain
+        without falling behind the radio~\cite{cassagne2022dsel}.
+  \item \textbf{Latency}: the time available to collect data, execute an algorithm
+        and act~\cite{doro2022orchestran,polese2023understanding}. Budgets span
+        orders of magnitude, from at most 1\,ms in the downlink for LTE hybrid
+        retransmission to a 9\,\textmu s slot for IEEE 802.11 channel
+        access~\cite{laskos2025latency}.
+  \item \textbf{Number of channels and their coherence}, for example a reference
+        and a surveillance channel sharing one LO~\cite{feng2022passive}.
+  \item \textbf{Data volume, storage, power and portability}
+        \cite{feng2022passive,mosquera2025cantar,pei2021ris}.
+\end{itemize}
+
+\subsection{Modular decomposition}
+
+The systems are built as interchangeable subsystems: antenna, analog front end
+and digital back end with platform-specific acquisition
+software~\cite{mosquera2025cantar}; host, radio, antenna, an external controller
+and a feedback link~\cite{pei2021ris}; or, at network scale, central, distributed
+and radio units connected through open interfaces, with controllers placed above
+them~\cite{polese2023understanding}.
+
+Each boundary should be defined by what crosses it (analog signal, IQ samples,
+measurements or commands), its data rate and its timing. Choosing the boundary is
+a trade-off: the lower-layer split adopted in Open RAN balances radio-unit
+simplicity, interoperability, and the data rate and latency of the link that
+carries the samples~\cite{polese2023understanding}. When raw IQ samples are sent
+to a central unit, data-rate requirements are the highest; moving part of the
+physical layer to the radio side reduces them and keeps time-critical tasks
+local~\cite{laskos2025latency}.
+
+% ===========================================================================
+\section{Platform selection}
+\label{sec:platform}
+% ===========================================================================
+
+Table~\ref{tab:platforms} lists the platforms found in the corpus and the property
+that each one served.
+
+\begin{table}[ht]
+\centering
+\caption{Platform choices reported in the corpus.}
+\label{tab:platforms}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}P{3.0cm}LLl@{}}
+\toprule
+Radio & Property exploited & Host and software & Ref. \\
+\midrule
+Ettus B210 & Two channels with shared LO; wide tuning range; low cost &
+Raspberry Pi~4 for capture, PC for processing & \cite{feng2022passive} \\
+USRP N210 & Single receiver giving access to IQ samples & PC; MATLAB or Keras &
+\cite{shen2021spectrogram,shen2021deeplearning,shen2022scalable} \\
+USRP N210 with added LNA & Real-time reception of weak signals & Laptop; GNU
+Radio, C++ & \cite{xu2022demodulation} \\
+USRP-2954R & Real-time OFDM transmitter and receiver & PC, plus FPGA for
+external hardware & \cite{pei2021ris} \\
+USRP X310 & Large shared testbed; radios driven by softwarized protocol stacks &
+Servers, containers, open cellular stacks &
+\cite{bonati2021intelligence,polese2023coloran,doro2022orchestran} \\
+Ettus E310, LimeNet Mini, USRP 2920 & Compared experimentally; open-source tool
+support & Embedded Linux or laptop; GNU Radio, Python &
+\cite{mosquera2025cantar} \\
+Two USRP N320 & Analog front ends for a fully software transceiver & Multicore
+CPUs; C++ dataflow framework & \cite{cassagne2022dsel} \\
+USRP B210, N210, N310, X410 & Latency compared across links and sample rates &
+Desktop CPU; USRP Hardware Driver (UHD) & \cite{laskos2025latency} \\
+LimeSDR QPCIe & Wideband transceiver with FPGA correction filters & PC over PCIe;
+LimeSuite, C/C++ & \cite{jovanovic2023iq} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Selection criteria}
+
+\begin{itemize}
+  \item \textbf{Tuning range and instantaneous bandwidth.} When the band of
+        interest exceeds the instantaneous bandwidth, it can be swept with
+        overlapping windows (Section~\ref{sec:acq})~\cite{mosquera2025cantar}.
+  \item \textbf{Noise floor, linearity and spectral stability}, which must be
+        measured (Section~\ref{sec:gaincal}). Limited dynamic range, converter
+        resolution, phase noise, clock instability and undocumented internal
+        filtering are explicit concerns when an SDR replaces purpose-built
+        hardware~\cite{mosquera2025cantar}.
+  \item \textbf{Converter resolution and on-board processing.} A wideband
+        transceiver combined 14-bit converters with an FPGA hosting correction
+        filters~\cite{jovanovic2023iq}.
+  \item \textbf{Host link capacity and latency}
+        (Section~\ref{sec:buf})~\cite{laskos2025latency}.
+  \item \textbf{Software ecosystem}: support in open tools and protocol stacks
+        affects portability and effort
+        \cite{mosquera2025cantar,polese2023understanding,polese2023coloran}.
+  \item \textbf{Scale and access}: shared testbeds replace local hardware when the
+        question requires many radios or controlled channel conditions
+        \cite{bonati2021intelligence,polese2023coloran}.
+\end{itemize}
+
+% ===========================================================================
+\section{RF chain design}
+\label{sec:rf}
+% ===========================================================================
+
+\subsection{Antenna and matching}
+
+The antenna determines coverage and spectral response. Two contrasting decisions
+appear: low-gain helical antennas chosen for a wide beam, with the reference
+antenna aimed at the source and the surveillance antenna placed so that the source
+falls in a side lobe~\cite{feng2022passive}; and a broadband blade dipole over a
+ground plane, designed with electromagnetic simulation and optimization
+\cite{mosquera2025cantar}.
+
+For the latter, a Roberts balun with a sliding tuner connects the balanced dipole
+to coaxial cable, and a metal enclosure suppresses common-mode currents. The
+reflection coefficient $S_{11}$, with $S_{11}<-10$\,dB as the usable-bandwidth
+criterion, was simulated and then measured with a vector network analyzer (VNA)
+for several tuner heights. The widest simulated match was 100--170\,MHz; the
+corresponding measurement was 111--166\,MHz. The differences were attributed to
+the reduced ground plane in the model, ideal material assumptions, construction
+tolerances and the environment. Beam chromaticity, the variation of the pattern
+with frequency, was also simulated~\cite{mosquera2025cantar}.
+
+Antenna polarization matters: mismatched transmit and receive polarization
+changed the outcome of a receiver-side identification task
+\cite{shen2022scalable}.
+
+\subsection{Gain, filtering and noise budget}
+
+LNAs, filters, bias tees and cables form a cascade. The standard Friis expression
+for the equivalent noise temperature is
+\begin{equation}
+  T_{\mathrm{rx}} = T_1 + \frac{T_2}{G_1} + \frac{T_3}{G_1 G_2} + \cdots ,
+\end{equation}
+so early losses and the first amplifier dominate when gain is sufficient.
+Table~\ref{tab:noise} shows its effect in a radiometric receiver with a long
+coaxial run and an SDR of 8\,dB noise figure~\cite{mosquera2025cantar}.
+
+\begin{table}[ht]
+\centering
+\caption{Estimated system noise for three front ends, assuming an antenna
+temperature of 300\,K~\cite{mosquera2025cantar}.}
+\label{tab:noise}
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Front end & $T_{\mathrm{sys}}$ (K) & Noise figure (dB) \\
+\midrule
+Cable directly to the SDR & 1670 & 8.9 \\
+Two cascaded LNAs & 453 & 4.1 \\
+Two LNAs with high-pass and low-pass filters (proposed) & 443 & 4.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The source is inconsistent for the first row, reporting both 1670\,K and
+1969.99\,K. All values are estimates computed from component specifications.
+
+Amplifier gain must be verified over frequency. VNA measurements of $S_{21}$ gave
+about 24.5\,dB for one stage from 50 to 100\,MHz and 23.0\,dB at 200\,MHz; two
+stages gave 49.5\,dB at 100\,MHz and about 47.6\,dB at
+200\,MHz~\cite{mosquera2025cantar}. Because signal and noise are amplified
+together, filters are proposed to suppress out-of-band energy, flatten the gain
+near the band edges and avoid compression near strong interferers.
+
+\subsection{Gain distribution between front end and SDR}
+
+The external gain and the SDR gain must be set together: too little gain leaves
+the SDR noise dominant, too much drives the converters toward compression or
+quantization artifacts~\cite{mosquera2025cantar}. The operating gain of each radio
+should therefore come from measurement (Section~\ref{sec:gaincal}).
+
+\subsection{Controlled and reconfigurable propagation}
+
+The path between antennas is part of the design. It can be removed for diagnosis
+by cabling transmitter and receiver through attenuators
+\cite{shen2021spectrogram,shen2021deeplearning,xu2022demodulation,
+laskos2025latency}; emulated with complex finite-impulse-response (FIR) filters
+in FPGA hardware~\cite{bonati2021intelligence,polese2023coloran}; or modified with
+a reconfigurable reflecting surface~\cite{pei2021ris}.
+
+% ===========================================================================
+\section{Calibration of the SDR}
+\label{sec:cal}
+% ===========================================================================
+
+Nominal specifications and simulations are a starting point. The corpus reports
+the following characterization and calibration procedures. Table~\ref{tab:calsum}
+summarizes them.
+
+\begin{table}[ht]
+\centering
+\caption{Calibration and characterization procedures found in the corpus.}
+\label{tab:calsum}
+\small
+\begin{tabularx}{\linewidth}{@{}P{3.3cm}LP{2.2cm}@{}}
+\toprule
+Quantity & Procedure & Ref. \\
+\midrule
+Gain, linearity, noise floor & Tone injection with generator and analyzer; gain
+sweep & \cite{mosquera2025cantar} \\
+Sensitivity & Cabled link through calibrated step attenuators; reception-rate
+threshold & \cite{xu2022demodulation} \\
+DC offset & Static correction codes per LO setting, before IQ calibration &
+\cite{jovanovic2023iq} \\
+IQ imbalance & Loopback test tones, polynomial models, complex FIR filters &
+\cite{jovanovic2023iq} \\
+Carrier and sampling offsets & Estimated from preambles; drift tracked &
+\cite{shen2021deeplearning,xu2022demodulation} \\
+Multi-radio timing & Shared LO, distributed clocks, time protocols &
+\cite{feng2022passive,polese2023understanding} \\
+External hardware & Measured control law; anechoic chamber; VNA &
+\cite{pei2021ris} \\
+Long-term stability & Load and noise-diode switching; Allan variance (proposed) &
+\cite{mosquera2025cantar} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Gain, linearity and sensitivity}
+\label{sec:gaincal}
+
+A calibrated signal generator injects known tones while a spectrum analyzer serves
+as reference~\cite{mosquera2025cantar}:
+
+\begin{enumerate}
+  \item \textbf{Linearity versus frequency}: a tone at $-30$\,dBm is swept in
+        1\,MHz steps from 100 to 200\,MHz with receiver gain set to zero.
+  \item \textbf{Sensitivity versus level}: the power of a 150\,MHz tone is varied
+        down to $-130$\,dBm for gain settings from 0 to 60\,dB.
+  \item \textbf{Operating gain}: the gain that best balances sensitivity and
+        distortion is selected per device (30\,dB, 20\,dB and 0\,dB for the three
+        radios tested).
+\end{enumerate}
+
+The measured noise floors ranged from $-108.5$\,dB to $-78$\,dB, and one device
+showed early gain compression. Devices that tune the same band are therefore not
+interchangeable, the best gain is specific to each device, and the configuration
+used in the field should be traced to the characterization (the reported sky test
+used 0\,dB on a radio whose best trade-off had been found at 20\,dB). The source
+is also inconsistent about which radio was the most linear across frequency.
+
+For protocol receivers, sensitivity can be measured end to end: a commercial
+transmitter is cabled to the SDR through step attenuators, the attenuation of the
+whole wired path is first measured with a spectrum analyzer, the transmitter is set
+to its lowest power to avoid leakage over the air, and the sensitivity is the
+weakest signal that keeps the packet reception rate above 90\,\% for a defined
+payload~\cite{xu2022demodulation}.
+
+\subsection{DC offset and the zero-frequency spur}
+
+\emph{Background (not from the corpus):} in a quadrature receiver, a residual DC
+offset in the baseband paths appears as a spurious component at zero frequency,
+in the middle of the digitized band, commonly called the DC spike.
+
+The only DC procedure in the corpus treats DC correction as the first step of
+transceiver calibration~\cite{jovanovic2023iq}. Static DC and IQ correctors are
+placed in the FPGA ahead of the frequency-selective IQ correction, in both the
+transmit and receive chains. The receive DC offset is corrected, and correction
+codes are written to the static corrector, before the receiver is calibrated for
+IQ imbalance. The transmit DC offset is corrected before transmitter calibration,
+and the receive DC offset is corrected again when the receive LO is retuned to its
+target frequency. DC correction is thus tied to the LO setting and repeated when
+it changes.
+
+\textbf{Gap.} No work in the corpus quantifies the residual zero-frequency spur
+after correction, reports its effect on an application, or evaluates strategies to
+keep the signal of interest away from zero frequency.
+
+\subsection{IQ imbalance}
+
+\paragraph{Model.} Unequal amplitude responses of the I and Q paths, and an LO
+phase difference other than $90^{\circ}$, produce an image of the desired signal.
+Converters, analog low-pass filters and signal paths all contribute. With $G_I$,
+$G_Q$, $\varphi_I$ and $\varphi_Q$ the gains and phases of both channels, the gain
+imbalance is $\gamma(\omega)=G_I(\omega)/G_Q(\omega)$ and the phase imbalance
+$\varphi(\omega)=\varphi_I(\omega)-\varphi_Q(\omega)$. The image rejection ratio
+(IRR) is~\cite{jovanovic2023iq}
+\begin{equation}
+  \mathrm{IRR}(\omega) = 10\log
+  \frac{1+\gamma^{2}(\omega)+2\gamma(\omega)\cos\varphi(\omega)}
+       {1+\gamma^{2}(\omega)-2\gamma(\omega)\cos\varphi(\omega)}.
+\end{equation}
+Careful RF design alone yields about 30 to 40\,dBc of image suppression. A static
+correction suffices for narrowband transceivers; wideband signals make the
+imbalance frequency selective and require digital filters.
+
+\paragraph{Calibration procedure.} The reported method uses on-board RF switches to
+loop the transmitter back to the receiver, so the transmitter acts as the test
+generator and the receiver as the measuring instrument, and no external instrument
+is needed during calibration~\cite{jovanovic2023iq}:
+
+\begin{enumerate}
+  \item \textbf{Receiver, phase 1.} With the receive LO fixed, correct the receive
+        DC offset; generate single tones by tuning the transmit LO; for each tone,
+        adjust the static gain and phase codes until the image is minimized.
+  \item \textbf{Transmitter, phase 2.} Correct the transmit DC offset; generate
+        tones with a numerically controlled oscillator; load the receiver codes
+        from phase~1 and minimize the transmit images.
+  \item \textbf{Receiver, phase 3.} Retune the receive LO to its target, correct its
+        DC offset again and repeat the image minimization.
+  \item \textbf{Model fitting.} From the codes at each tone, compute gain and phase
+        imbalance and fit polynomial models over baseband frequency by least
+        squares, which reduces the number of measurement points.
+  \item \textbf{Filter design and loading.} Design a complex correction filter made
+        of four real FIR filters (two in the I and Q paths, two cross-path
+        filters) by numerical optimization of amplitude and group delay, then load
+        the coefficients into the FPGA.
+\end{enumerate}
+
+\paragraph{Results and engineering details.} For 100\,MHz of bandwidth, twelve
+tones between $-50$ and $+50$\,MHz were used. Above 3\,GHz the imbalance became
+asymmetric about zero frequency, and only a complex filter could correct it: at
+3.5\,GHz, real-valued filters reached 38\,dBc of transmit IRR, against 20\,dBc
+uncorrected and at least 45\,dBc with the complex filter; receive IRR improved by
+more than 25\,dBc. The transmit corrector used four 15-tap filters with 18-bit
+arithmetic, each filter costing about 330 logic modules and 9 DSP blocks of the
+FPGA. Coefficients are computed by a host application, sent over PCIe, and can be
+stored and reloaded at power-up to skip calibration; calibration runs at start-up
+and can be repeated periodically. A spectrum analyzer and a signal generator,
+which take no part in the calibration, were used only to verify the
+IRR~\cite{jovanovic2023iq}.
+
+\subsection{Frequency and timing offsets}
+
+Carrier frequency offset (CFO) and sampling-frequency offset are estimated in the
+signal processing (Section~\ref{sec:pre}). They are calibration problems in their
+own right because they drift: oscillator offsets changed for about 20 minutes
+after power-on and from day to day, and a model trained without compensating them
+lost accuracy on later days~\cite{shen2021spectrogram,shen2021deeplearning}.
+
+Multi-radio setups need a common reference. The bistatic receiver shares one LO
+between its two channels~\cite{feng2022passive}. One indoor testbed synchronizes
+its radios in phase and frequency through clock distributors, and distributed
+radio units require time, frequency and phase alignment, with protocols such as
+the Precision Time Protocol reaching sub-microsecond accuracy; antenna-array
+calibration is one of the functions managed over the
+fronthaul~\cite{polese2023understanding}.
+
+\subsection{External controllable hardware}
+
+For a surface controlled by varactor diodes, the relation between control voltage
+and reflection coefficient was measured rather than taken from simulation. The
+voltages giving the desired $180^{\circ}$ phase difference differed from the
+simulated ones, and the usable phase range changed with incidence angle. Link
+reciprocity was checked with a VNA, and the radiation pattern was measured in an
+anechoic chamber~\cite{pei2021ris}.
+
+\subsection{Long-term stability}
+
+Calibration is not a one-time operation. For radiometry, the proposed next steps
+are switching among antenna, load and noise diode to calibrate in physical
+temperature units, tracking gain fluctuations, and an Allan-variance analysis to
+find the integration time beyond which drift dominates~\cite{mosquera2025cantar}.
+Thermal noise follows
+\begin{equation}
+  \Delta T = \frac{T_{\mathrm{sys}}}{\sqrt{B\,t}},
+\end{equation}
+where $B$ is bandwidth and $t$ integration time; this limit is reached only if
+calibration and stability keep systematic errors below it.
+
+% ===========================================================================
+\section{Processing pipeline}
+\label{sec:pipe}
+% ===========================================================================
+
+The processing can be divided into acquisition, pre-processing, core processing
+and post-processing. Table~\ref{tab:pipe} maps the stages found in the corpus.
+
+\begin{table}[ht]
+\centering
+\caption{Pipeline stages and their typical operations.}
+\label{tab:pipe}
+\small
+\begin{tabularx}{\linewidth}{@{}P{2.6cm}LP{3.0cm}@{}}
+\toprule
+Stage & Operations & Ref. \\
+\midrule
+Acquisition & Sample rate, format, frequency sweep, segment selection, storage &
+\cite{feng2022passive,mosquera2025cantar} \\
+Pre-processing & DC and IQ correction, synchronization, CFO and sampling-offset
+correction, gain control, normalization, interference suppression &
+\cite{jovanovic2023iq,shen2021deeplearning,xu2022demodulation,
+cassagne2022dsel,feng2022passive} \\
+Core processing & Demodulation, decoding, transforms, image formation, inference &
+\cite{xu2022demodulation,cassagne2022dsel,feng2022passive,shen2022scalable} \\
+Post-processing & Averaging, smoothing, stitching, format conversion, storage
+organization, data reduction & \cite{mosquera2025cantar,feng2022passive} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Acquisition}
+\label{sec:acq}
+
+\paragraph{Sample rate and format.} The sample rate sets bandwidth and data rate.
+A radiometer acquires at 16\,MS/s with a 16\,MHz display bandwidth and an FFT of
+6144 points~\cite{mosquera2025cantar}. A bistatic receiver acquires two channels at
+30\,MS/s and reduces each sample to one byte to maximize capture duration and
+transfer speed~\cite{feng2022passive}. Oversampling can also be a processing
+decision: sampling a chirp signal at twice its bandwidth or more separates the two
+segments of each symbol in frequency~\cite{xu2022demodulation}.
+
+\paragraph{Frequency sweeping.} A band wider than the instantaneous bandwidth is
+covered with overlapping windows: 16\,MHz windows cover 100--212\,MHz, the overlap
+allows edge artifacts of digital filtering to be detected and removed, and the
+center frequency is reset at the end of each run~\cite{mosquera2025cantar}.
+
+\paragraph{Timed capture.} When the signal of interest is brief, acquisition must
+be scheduled. A satellite illuminates a site for only a few seconds during a pass;
+the capture window is predicted from public orbit data and earlier datasets, and
+one minute of data is recorded to allow for timing
+uncertainty~\cite{feng2022passive}.
+
+\paragraph{Segment selection.} Only part of a capture may be useful: an amplitude
+threshold on the reference channel selects the fragment of highest
+signal-to-noise ratio (SNR), and the correct pulse repetition interval must be
+identified before the data are arranged as a two-dimensional
+matrix~\cite{feng2022passive}. Packet-based receivers use only the preamble when
+the payload could leak identifiers into a learned
+model~\cite{shen2021deeplearning,shen2022scalable}.
+
+\subsection{Pre-processing}
+\label{sec:pre}
+
+\paragraph{Hardware corrections.} DC and IQ correction run in the radio's FPGA
+before the samples reach the host~\cite{jovanovic2023iq}.
+
+\paragraph{Signal model.} A useful model separates transmitter hardware, channel
+and noise~\cite{shen2022scalable}:
+\begin{equation}
+  y(t) = h(\tau,t) * f\big(x(t)\big) + n(t),
+\end{equation}
+where $f(\cdot)$ is the effect of transmitter impairments and $h(\tau,t)$ the
+time-varying channel. After downconversion and sampling with period $T_s$, a CFO
+$\Delta f$ appears as~\cite{shen2021deeplearning}
+\begin{equation}
+  r[n] = u[n]\, e^{j 2\pi \Delta f\, n T_s}.
+\end{equation}
+
+\paragraph{Synchronization.} Repeated preambles support coarse detection with the
+Schmidl--Cox metric and a threshold, followed by fine location of the first sample
+through cross-correlation with the ideal instantaneous
+frequency~\cite{shen2021deeplearning}. Using both up-chirps and down-chirps of the
+preamble aligns the demodulation window regardless of CFO~\cite{xu2022demodulation}.
+An OFDM prototype synchronizes and compensates CFO from autocorrelation and
+cross-correlation of pilots~\cite{pei2021ris}; a latency test bench detects a
+training field with a normalized double-sliding-window
+autocorrelation~\cite{laskos2025latency}.
+
+\paragraph{Carrier frequency offset.} A two-stage estimator is described for
+repeated preambles of $L$ samples
+\cite{shen2021spectrogram,shen2021deeplearning}. The coarse estimate uses the mean
+instantaneous frequency. The fine estimate uses the repetition:
+\begin{equation}
+  \Delta\hat{f}_{\mathrm{fine}} = -\frac{1}{2\pi T_s L}\,
+  \angle\!\left(\sum_{n=0}^{L-1} r'[n]\, r'^{*}[n+L]\right).
+\end{equation}
+Its unambiguous range is narrow ($\pm 488.3$\,Hz in the studied configuration)
+compared with a typical oscillator error of $\pm10$\,ppm (about 8.68\,kHz at
+868\,MHz), so the coarse stage must come first. In simulation at 20\,dB SNR, the
+residual error fell to within $\pm1$\,Hz.
+
+\paragraph{Sampling-frequency offset.} When carrier and sampling clocks derive from
+the same oscillator, the drift between consecutive chirp symbols, in frequency
+bins, can be predicted from the CFO, the carrier frequency $f_{\mathrm{RF}}$ and
+the spreading factor SF, and subtracted cumulatively~\cite{xu2022demodulation}:
+\begin{equation}
+  \Delta_{\mathrm{bin}} = \frac{\mathrm{CFO}}{f_{\mathrm{RF}}}\, 2^{\mathrm{SF}}.
+\end{equation}
+A software satellite receiver instead uses dedicated tasks for automatic gain
+control, coarse and fine frequency synchronization, matched filtering, timing
+recovery and frame synchronization, and runs them in waiting, learning and
+transmission phases~\cite{cassagne2022dsel}.
+
+\paragraph{Level normalization.} Dividing by the root-mean-square value makes later
+stages independent of received
+power~\cite{shen2021spectrogram,shen2021deeplearning,shen2022scalable}.
+
+\paragraph{Interference and amplitude correction.} Direct-path interference is
+suppressed by projecting each surveillance vector away from the subspace of delayed
+copies $\mathbf{U}$ of the reference signal~\cite{feng2022passive}:
+\begin{equation}
+  \mathbf{s}_{\mathrm{sur}} \leftarrow \mathbf{s}_{\mathrm{sur}}
+  - \mathbf{U}\big(\mathbf{U}^{H}\mathbf{U}\big)^{-1}
+    \mathbf{U}^{H}\mathbf{s}_{\mathrm{sur}}.
+\end{equation}
+Pulse-to-pulse amplitude variation is compensated by fitting a cubic polynomial to
+the reference maxima; only the high-SNR reference channel is corrected, to avoid
+raising noise in the surveillance channel. Skipping either step left visible
+artifacts~\cite{feng2022passive}.
+
+\subsection{Core processing}
+
+\paragraph{Demodulation.} Receiver sensitivity depends on how the software exploits
+the waveform. For chirp spread spectrum, the two segments of each symbol are
+separated by oversampling and added after phase alignment, with a fine phase search
+or a cheaper amplitude sum for limited processors; zero padding interpolates the
+spectrum, with little benefit beyond a factor of four. Demodulator and decoder are
+kept as separate blocks so that either can be replaced. The resulting receiver
+reached $-142$\,dBm at spreading factor 12 and 125\,kHz, and $-126$\,dBm at
+spreading factor 8 and 250\,kHz, against $-106$ and $-108$\,dBm for two earlier SDR
+implementations~\cite{xu2022demodulation}.
+
+\paragraph{Representations and transforms.} IQ samples can be processed directly
+or transformed. Time-domain, spectral and time--frequency representations differ
+in accuracy, model size and training cost; for chirp signals, spectrograms
+(256-sample windows, 128-sample hop, logarithmic magnitude, cropped to the useful
+band) offered an efficient compromise~\cite{shen2021deeplearning}. Dividing
+adjacent short-time spectra suppresses a channel that changes little between them;
+the assumption weakens at high mobility~\cite{shen2022scalable}. Radar imaging uses
+two-dimensional inverse Fourier transforms or compressed sensing on the
+pre-processed matrices~\cite{feng2022passive}.
+
+\subsection{Post-processing}
+
+\begin{itemize}
+  \item \textbf{Stitching and calibration of axes.} Scripts parse raw binary
+        output, assign frequencies and build power spectra per window, which are
+        then combined over the full band~\cite{mosquera2025cantar}.
+  \item \textbf{Averaging and smoothing.} Configurable averaging and
+        Savitzky--Golay smoothing reduce data volume and reveal persistent spectral
+        features, at a computational cost~\cite{mosquera2025cantar}.
+  \item \textbf{Geometric conversion.} Radar images are interpolated from the
+        processing plane to ground coordinates and overlaid on maps or elevation
+        models~\cite{feng2022passive}.
+  \item \textbf{Organization and volume.} Data are stored in directories organized
+        by date and device, with plots, raw files and text exports; one full-band
+        acquisition took about 52.6\,MB. Real-time compression and interference
+        excision on embedded hardware are proposed for long autonomous
+        operation~\cite{mosquera2025cantar}.
+\end{itemize}
+
+% ===========================================================================
+\section{Buffers, data flow and latency}
+\label{sec:buf}
+% ===========================================================================
+
+\subsection{Data rate}
+
+For one stream of complex samples, the net data rate is the sample rate times the
+sample size. With 32-bit complex samples this gives about 0.8\,Gbit/s at 25\,MS/s
+and 16\,Gbit/s at 500\,MS/s, so the host link must be chosen accordingly; a radio
+on a 1\,Gbit/s link at 25\,MS/s operates near capacity, which leaves no headroom for
+tuning~\cite{laskos2025latency}. Reducing sample size is the other lever: one byte
+per sample allowed two channels at 30\,MS/s (7.2\,GB per
+minute)~\cite{feng2022passive}. Format conversion has a cost of its own: in one
+comparison, blocks converting 8-bit fixed-point IQ to 32-bit floating point were
+removed to measure the receiver fairly~\cite{cassagne2022dsel}.
+
+\subsection{Capture buffers and memory sizing}
+
+When processing is offline, the capture buffer is sized from the data rate and
+the required duration. A single-board computer with 8\,GB of RAM holds about one
+minute of two-channel data, twice the duration of the satellite pass, which gives
+flexibility in the start time; data are later transferred to a host for
+processing~\cite{feng2022passive}. The same setup draws 1.55\,A at 5\,V while
+capturing and can store up to 85 datasets on a 2200\,mAh battery, which shows that
+power must be budgeted together with memory.
+
+\subsection{Streaming buffers and rate matching}
+
+In real-time operation, buffers absorb rate differences between the radio and the
+processing chain.
+
+\begin{itemize}
+  \item \textbf{Rate rule.} In a pipelined receiver the throughput adapts to the
+        slowest stage. The radio must be configured slightly slower than that
+        stage; otherwise the radio task has to buffer samples indefinitely, and
+        memory is finite~\cite{cassagne2022dsel}.
+  \item \textbf{Transient phases.} During synchronization the receiver was not fast
+        enough for real time, so samples were buffered in the radio-receive task;
+        once the parallel transmission phase started, the backlog was
+        absorbed~\cite{cassagne2022dsel}.
+  \item \textbf{Inter-stage buffers.} Pipeline stages exchange frames through
+        producer--consumer buffers whose size is set at creation (default one
+        frame); producers wait when a buffer is full and consumers when it is
+        empty, with active or passive waiting. Replacing copies by pointer
+        exchange raised throughput by about 27\,\%, and passive waiting lets the
+        processor save energy when decoding is fast~\cite{cassagne2022dsel}.
+  \item \textbf{Consequence of falling behind.} A software receiver that cannot
+        consume its input in time loses packets: one earlier implementation lost up
+        to 70\,\% of packets at one packet per second, whereas a real-time decoder
+        processed every packet without storing raw samples~\cite{xu2022demodulation}.
+  \item \textbf{Driver transfer size.} Smaller transfer units reduce latency, but
+        very small ones risk underruns and dropped samples; 2000~bytes was
+        preferred over 1000~bytes on a USB radio for that
+        reason~\cite{laskos2025latency}.
+\end{itemize}
+
+\subsection{Latency between radio and host}
+\label{sec:latency}
+
+Round-trip time (RTT) can be modeled as~\cite{laskos2025latency}
+\begin{equation}
+  \mathrm{RTT} = 2 D_{\mathrm{SDR}} + 2 D_{\mathrm{COMM}} + D_{\mathrm{PROC}},
+  \qquad
+  D_{\mathrm{COMM}} = D_{\mathrm{PKT}} + D_{\mathrm{TRAN}} + D_{\mathrm{PROP}}
+                    + D_{\mathrm{BUFF}},
+\end{equation}
+where $D_{\mathrm{SDR}}$ is the conversion and up/down-conversion delay inside the
+radio, $D_{\mathrm{PROC}}$ the host processing delay, and the communication delay
+is split into packetization, transmission, propagation and buffering. The
+packetization delay is the time to fill one transfer unit,
+\begin{equation}
+  D_{\mathrm{PKT}} = \frac{\mathrm{MTU}}{f_s\, s_{\mathrm{size}}},
+\end{equation}
+with $f_s$ the sample rate and $s_{\mathrm{size}}$ the sample size; at 125\,MS/s
+and 4-byte samples it falls from about 16\,\textmu s for 8000-byte units to
+1\,\textmu s for 500-byte units. For that configuration the buffering delay was
+modeled as normally distributed with mean 23\,\textmu s and standard deviation
+8\,\textmu s, while host processing was at most 1.7\,\textmu s. The link, not the
+radio or the host, was the main contributor~\cite{laskos2025latency}.
+
+\begin{table}[ht]
+\centering
+\caption{Measured round-trip time as minimum / median /
+maximum~\cite{laskos2025latency}.}
+\label{tab:latency}
+\small
+\begin{tabular}{@{}llr@{}}
+\toprule
+Radio and link & Configuration & RTT (\textmu s) \\
+\midrule
+B210, USB 3.0 & 20\,MS/s, MTU 8000 bytes & 234 / 337 / 418 \\
+B210, USB 3.0 & 40\,MS/s, MTU 2000 bytes & 104 / 203 / 257 \\
+N210, 1\,GbE & 20\,MS/s, default MTU & 194 / 290 / 411 \\
+N310, 10\,GbE & 125\,MS/s, socket, MTU 8000 bytes & 125 / 187 / 254 \\
+N310, 10\,GbE & 125\,MS/s, DPDK, MTU 8000 bytes & 69 / 101 / 137 \\
+N310, 10\,GbE & 125\,MS/s, DPDK, MTU 500 bytes & 28 / 57 / 91 \\
+X410, 100\,GbE & 500\,MS/s, DPDK, MTU 1000 bytes & 20 / 34 / 64 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:latency} gives measurements over coaxial cable, with the detection
+task executed inside the driver. Raising the sample rate, reducing the transfer
+unit (MTU) and bypassing the operating system network stack with the Data Plane
+Development Kit (DPDK) lowered latency; DPDK roughly halved it. All tested radios
+met the 500\,\textmu s requirement for centralized cellular processing, some
+approached the 25\,\textmu s lower end of the Open RAN one-way range, and none
+satisfied IEEE 802.11 channel access~\cite{laskos2025latency}. Time-critical
+functions must then run closer to the radio.
+
+\subsection{Moving IQ samples across a network}
+
+IQ data are expensive to move. The open fronthaul carries frequency-domain IQ
+samples with digital gain information and optional compression, timed so that they
+arrive before transmission~\cite{polese2023understanding}. Algorithms that consume
+IQ samples are hard to serve from remote controllers within real-time
+constraints~\cite{bonati2021intelligence,doro2022orchestran}, and moving
+algorithms to the distributed unit reduced control traffic by up to a factor of
+2.6 in one prototype, where about 60\,\% of that traffic was protocol
+overhead~\cite{doro2022orchestran}. Testbeds that collect data at scale need
+matching storage: one emulator pairs its radios with 900\,TB of
+storage~\cite{bonati2021intelligence}.
+
+% ===========================================================================
+\section{Hardware impairments: remove or exploit}
+\label{sec:imp}
+% ===========================================================================
+
+Impairments can be nuisances to remove or information to preserve.
+Table~\ref{tab:imp} states what the corpus actually does with them.
+
+\begin{table}[ht]
+\centering
+\caption{Treatment of non-ideal effects in the corpus.}
+\label{tab:imp}
+\small
+\begin{tabularx}{\linewidth}{@{}P{3.5cm}LP{2.3cm}@{}}
+\toprule
+Effect & Treatment & Ref. \\
+\midrule
+DC offset of the SDR & Static correction before IQ calibration, repeated when the
+LO changes & \cite{jovanovic2023iq} \\
+Frequency-selective IQ imbalance of the SDR & Measured with loopback tones;
+corrected with complex FIR filters & \cite{jovanovic2023iq} \\
+Carrier frequency offset and drift & Estimated and compensated; its stable range
+is reused to rule out implausible decisions &
+\cite{shen2021spectrogram,shen2021deeplearning,shen2022scalable} \\
+Sampling-frequency offset and clock drift & Predicted or tracked and compensated &
+\cite{xu2022demodulation,cassagne2022dsel} \\
+Phase misalignment within a chirp symbol & Compensated during demodulation &
+\cite{xu2022demodulation} \\
+Transmitter impairments, including IQ offset and imbalance and amplifier
+nonlinearity & Preserved as device signature &
+\cite{shen2021deeplearning,shen2022scalable} \\
+Phase noise & Motivates using amplitude only; raised as an SDR concern &
+\cite{shen2022scalable,mosquera2025cantar} \\
+Noise floor, compression, converter and filter effects & Characterized by tone
+injection and gain selection & \cite{mosquera2025cantar} \\
+Direct-path leakage & Suppressed by antenna placement and least squares &
+\cite{feng2022passive} \\
+Angle-dependent response of external hardware & Characterized by measurement &
+\cite{pei2021ris} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+A system that identifies devices by their impairments must remove the receiver's
+own offsets without erasing the transmitter's signature: carrier offset is
+compensated because it drifts, while other transmitter distortions are kept as
+features~\cite{shen2021deeplearning,shen2022scalable}. The identification studies
+use one receiver model, so they do not show how the receiver's own impairments
+affect a trained system, and the application-level works do not report whether IQ
+calibration was applied.
+
+% ===========================================================================
+\section{Software and compute architecture}
+\label{sec:sw}
+% ===========================================================================
+
+\subsection{Software layers}
+
+Two styles appear. Signal-processing flows use graphical or scripted tools: a GNU
+Radio flow graph configures the radio and writes raw data, and Python scripts sweep
+frequencies, parse files and compute spectra~\cite{mosquera2025cantar}; a complete
+real-time receiver was implemented in C++ on GNU Radio, with a MATLAB version for
+simulation~\cite{xu2022demodulation}; radios can also be controlled from MATLAB
+toolboxes~\cite{shen2021spectrogram}. Network systems use open protocol stacks on
+general-purpose computers, extended with interfaces for reconfiguration and
+measurement, with control applications packaged in containers
+\cite{polese2023understanding,bonati2021intelligence,polese2023coloran,
+doro2022orchestran}. Keeping the same file or interface structure across radios
+eases porting~\cite{mosquera2025cantar,polese2023coloran}.
+
+\subsection{Real-time execution on multicore processors}
+
+A software transceiver can be described as a dataflow graph of tasks connected
+through input and output sockets. A domain-specific language embedded in C++ adds
+what digital communication chains need: stateful tasks, early exits, loops and
+conditional paths~\cite{cassagne2022dsel}. Its design lessons are:
+
+\begin{itemize}
+  \item \textbf{Profile the sequential chain first.} Per-task throughput and
+        latency show where parallelism is needed.
+  \item \textbf{Combine pipelining and duplication.} Pipeline throughput is
+        bounded by the slowest stage; stages without inter-frame state, such as
+        channel decoding, can be duplicated across threads, whereas stateful
+        synchronization cannot and becomes the limit.
+  \item \textbf{Split slow tasks} into finer tasks to balance stages.
+  \item \textbf{Avoid copies and pin threads} to cores and memory banks.
+  \item \textbf{Match task granularity to overhead}, which became negligible for
+        tasks longer than about 4\,\textmu s.
+  \item \textbf{Account for trade-offs}: duplication raised memory use from about
+        1.3 to 30\,GB, and batching frames for vector instructions increases
+        latency.
+\end{itemize}
+
+In a satellite broadcast receiver (DVB-S2) on x86, the parallel version reached 37
+to 80\,Mbit/s depending on the configuration, 10 to 20 times the sequential
+throughput, and was 3.7 times faster than a GNU Radio implementation that assigns
+one thread per block. Maximum throughput was measured by replacing the radios with
+recorded samples read from a file~\cite{cassagne2022dsel}.
+
+\subsection{Placement of processing}
+
+\begin{itemize}
+  \item \textbf{In the radio's FPGA}: fixed, rate-critical corrections such as DC
+        and IQ correction~\cite{jovanovic2023iq}.
+  \item \textbf{Capture now, process later}: a small computer stores samples and a
+        more capable host processes them~\cite{feng2022passive}.
+  \item \textbf{Online on the host}, with an FPGA driving controlled external
+        hardware~\cite{pei2021ris}.
+  \item \textbf{Hierarchically}, among radio, edge and cloud according to control
+        timescale~\cite{polese2023understanding}.
+\end{itemize}
+
+Placement can be formulated explicitly: for each function, data-collection time
+plus execution time must not exceed the tolerated latency, without exceeding node
+resources and without two algorithms controlling the same parameter
+\cite{doro2022orchestran}. Algorithm cost also matters: a greedy configuration
+search reduced feedback iterations from the order of $MN$ to $M+N$
+\cite{pei2021ris}, and transform-based image formation reduced computation
+relative to back-projection~\cite{feng2022passive}.
+
+% ===========================================================================
+\section{Closed-loop operation and machine learning}
+\label{sec:loop}
+% ===========================================================================
+
+\subsection{Defining the loop}
+
+A closed loop needs an observation, a control variable, an objective and a time
+budget. Received power, averaged over the bandwidth and over time to reduce noise,
+can drive hardware configuration~\cite{pei2021ris}; network measurements can drive
+scheduling and resource partitioning
+\cite{bonati2021intelligence,polese2023coloran}. Open Radio Access Network
+architectures separate loops slower than 1\,s from loops between 10\,ms and 1\,s,
+while faster loops on IQ samples require further standardization
+\cite{polese2023understanding,bonati2021intelligence}. Concurrent controllers
+require conflict mitigation \cite{polese2023understanding,doro2022orchestran}.
+
+\subsection{Data and model pipeline}
+
+\begin{enumerate}
+  \item Collect heterogeneous data under the conditions the system will face
+        \cite{bonati2021intelligence,polese2023coloran}.
+  \item Remove redundant features and reduce dimensionality; tolerate missing or
+        irregular measurements~\cite{polese2023coloran}.
+  \item Prevent shortcuts, for example by using only the preamble so that payload
+        identifiers are not learned~\cite{shen2021deeplearning,shen2022scalable}.
+  \item Train and validate offline before deployment; use online training only to
+        refine, since exploration can degrade the running system
+        \cite{polese2023understanding,polese2023coloran}.
+  \item Design for change, such as adding or removing devices without retraining
+        \cite{shen2022scalable}.
+  \item Monitor performance and retrain when required
+        \cite{polese2023understanding}.
+\end{enumerate}
+
+Programmability and open interfaces enlarge the attack surface; security of
+interfaces, software supply chain, data and models is a design requirement in
+connected deployments~\cite{polese2023understanding}.
+
+% ===========================================================================
+\section{Validation}
+\label{sec:val}
+% ===========================================================================
+
+Table~\ref{tab:val} orders validation methods by how closely they approach the
+operating environment. Each level isolates different causes of failure.
+
+\begin{table}[ht]
+\centering
+\caption{Validation levels found in the corpus.}
+\label{tab:val}
+\small
+\begin{tabularx}{\linewidth}{@{}P{3.2cm}LP{2.6cm}@{}}
+\toprule
+Level & What it establishes & Ref. \\
+\midrule
+Numerical simulation & Algorithm accuracy, electromagnetic behavior, scalability &
+\cite{shen2021deeplearning,mosquera2025cantar,doro2022orchestran,
+xu2022demodulation} \\
+Replay of recorded samples & Software throughput without radio limits &
+\cite{cassagne2022dsel} \\
+Instrument and wired tests & Component and device behavior without propagation &
+\cite{mosquera2025cantar,shen2021spectrogram,jovanovic2023iq,
+xu2022demodulation,laskos2025latency} \\
+Anechoic chamber & Radiation behavior without reflections & \cite{pei2021ris} \\
+Hardware-in-the-loop emulation & Repeatable behavior at scale with real radios &
+\cite{bonati2021intelligence,polese2023coloran,doro2022orchestran} \\
+Over-the-air testbed & Transfer to physical propagation &
+\cite{polese2023coloran,shen2022scalable} \\
+Field campaign & Operation under real conditions &
+\cite{pei2021ris,feng2022passive,mosquera2025cantar,xu2022demodulation} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Good practice observed in these works includes comparing against a meaningful
+baseline, such as a static policy~\cite{bonati2021intelligence} or a passive
+reflector~\cite{pei2021ris}; testing on different days, locations, devices and
+mobility conditions~\cite{shen2021spectrogram,shen2022scalable}; checking results
+against independent references~\cite{feng2022passive}; repeating a campaign to
+assess stability~\cite{feng2022passive}; verifying calibration with instruments
+that do not take part in it~\cite{jovanovic2023iq}; testing every supported
+protocol configuration against commercial devices~\cite{xu2022demodulation};
+separating simulated channels, simulated impairments and real radios when
+measuring error rates~\cite{cassagne2022dsel}; and releasing code or data
+\cite{bonati2021intelligence,feng2022passive,shen2022scalable,cassagne2022dsel,
+xu2022demodulation}.
+
+% ===========================================================================
+\section{Design checklist and conclusions}
+% ===========================================================================
+
+The following checklist is a synthesis of the preceding sections.
+
+\begin{enumerate}
+  \item State measurable requirements for bandwidth, noise, signal quality,
+        throughput, latency, channels and data volume.
+  \item Define subsystem boundaries and what crosses each one.
+  \item Compare candidate radios; size the host link and memory from sample rate,
+        sample size and channel count.
+  \item Budget gain, loss and noise across the RF chain, and set external and SDR
+        gain together.
+  \item Measure linearity, noise floor and sensitivity of the chosen radio, and
+        record the operating gain.
+  \item Correct DC offset and IQ imbalance at the operating frequencies and
+        bandwidth, and repeat when the LO changes.
+  \item Plan for drift: frequency and timing correction in software, and periodic
+        recalibration.
+  \item Specify acquisition, pre-processing, core processing and post-processing,
+        and decide which impairments must be preserved.
+  \item Match the radio rate to the slowest processing stage, size buffers, and
+        measure radio--host latency on the target hardware.
+  \item Place computation according to latency and data-transport cost.
+  \item Test any closed loop offline before it acts on a live system.
+  \item Validate progressively and repeat tests across time and environments.
+\end{enumerate}
+
+Designing with SDR is a system integration task. Software provides flexibility,
+while performance depends on the analog chain, the measured behavior and
+calibration of the selected hardware, the processing and buffering of IQ samples,
+the location of computation and the quality of the evidence. The main gaps in the
+corpus concern the residual zero-frequency spur, the use of IQ calibration in
+application-level designs, long-term calibration, receiver portability, strict
+real-time control and comparable reporting of power, cost and latency.
+
+\bibliographystyle{unsrt}
+\bibliography{references}
+
+\end{document}

@@ -50,7 +50,9 @@ uv run python ...     # run anything with the .venv interpreter (or .venv/bin/py
 ├── .git/                        git metadata
 ├── articles/                    reference literature and project specifications
 │   ├── base_article/            two papers (.md and .pdf) and z0_SpectrumSensingFM0_assets/
-│   └── verification_article/    slide deck on automated GNU Radio Companion tests
+│   ├── papers/                  reference papers on SDR monitoring, each as <topic>_<first author>.md and .pdf
+│   ├── DesignSDR-2021-27nov2026/ SDR design report (LaTeX, PDF and BibTeX)
+│   └── verification_article/    calibrated-SDR spectrum sensing paper, GNU Radio Companion test slides and links
 ├── generator-hackrf/            synthetic FM dataset generator with HackRF-like impairments (notebook, PDF)
 ├── flows/
 │   ├── fm-deviation/            FM deviation monitoring flow
@@ -99,7 +101,7 @@ uv run python ...     # run anything with the .venv interpreter (or .venv/bin/py
 | `.claude/skills/` | Identical copy of the same two skills. |
 | `.atl/` | Local agent cache (a skill registry). Ignored by git. |
 | `.git/` | Git metadata. Not part of the working tree. |
-| `articles/` | Shared reference material, independent of any flow. Contains the three project specifications (PDFs), reference papers as PDFs and Markdown conversions, `base_article/` (two papers, each as `.md` and `.pdf`, plus `z0_SpectrumSensingFM0_assets/` with a third document in `.md` and `.pdf` and two images), and `verification_article/` (a single `.pptx` slide deck whose file name is `AutomatedTestsInGNURadioCompanion`). See [Where to find things](#where-to-find-things). |
+| `articles/` | Shared reference material, independent of any flow. Contains the three project specifications (PDFs); `papers/` (reference papers on SDR system design for monitoring, each as `.md` and `.pdf` named `<topic>_<first author>`); `base_article/` (two papers, each as `.md` and `.pdf`, plus `z0_SpectrumSensingFM0_assets/` with a third document in `.md` and `.pdf` and two images); `DesignSDR-2021-27nov2026/` (SDR design report as `.tex`, `.pdf` and `references.bib`); and `verification_article/` (a calibrated-SDR spectrum sensing paper, the `AutomatedTestsInGNURadioCompanion` slide deck and `LINKS.md`). See [Where to find things](#where-to-find-things). |
 | `flows/` | One folder per GNU Radio flow: `fm-deviation/`, `fm-occupancy/` and `fm-full/`. |
 | `lancedb/` | Empty local LanceDB folder. Ignored by git. |
 | `odd/` | Change plans written with the ODD methodology, grouped as `odd/<subsystem>/<module>/`. Currently `odd/full/screening/`, `odd/occupancy/screening/`, `odd/repo/environment/` and `odd/repo/layout/`. |
@@ -162,7 +164,7 @@ The flow's own guide is [flows/fm-deviation/README.md](flows/fm-deviation/README
 | Verification results | [flows/fm-deviation/docs/verification.md](flows/fm-deviation/docs/verification.md) |
 | Description paper | [`flows/fm-deviation/paper/fm_screening_pipeline.pdf`](flows/fm-deviation/paper/fm_screening_pipeline.pdf) (source: [`.tex`](flows/fm-deviation/paper/fm_screening_pipeline.tex)) |
 | Project specifications | [SDR-based spectrum monitoring specification](articles/01_SpectrumSensingFM_v01.pdf) · [AI production pipeline](articles/02_FMProductionPipeline_v01.pdf) · [HackRF development roadmap](articles/03_HackRFDevelopRoadmap_v02.pdf) |
-| Reference literature | [`articles/`](articles/) (PDFs and Markdown conversions) |
+| Reference literature | [`articles/papers/`](articles/papers/), [`articles/base_article/`](articles/base_article/) and [`articles/verification_article/`](articles/verification_article/) (PDFs and Markdown conversions) |
 | Change plans | [`odd/`](odd/), for example [repository layout plan](odd/repo/layout/2026-12-01_14-04_separate-fm-deviation-flow.md) |
 | Agent skills | [git flow](.agents/skills/dramirezbe-git-flow/SKILL.md) · [ODD methodology](.agents/skills/dramirezbe-ODD-methodology/SKILL.md) (also under [`.claude/skills/`](.claude/skills/)) |
 | Agent instructions | [AGENTS.md](AGENTS.md) |
